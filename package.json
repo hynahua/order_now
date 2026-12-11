@@ -1,0 +1,27 @@
+{
+  "name": "order-now",
+  "version": "0.0.0",
+  "private": true,
+  "description": "扫码点单 App · AWS 练手项目",
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit",
+    "infra:synth": "cdk synth",
+    "infra:diff": "cdk diff",
+    "infra:deploy": "cdk deploy",
+    "infra:destroy": "cdk destroy"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "aws-cdk": "^2.1149.0",
+    "typescript": "^7.0.2"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.278.0",
+    "constructs": "^10.8.1"
+  }
+}
