@@ -16,7 +16,12 @@ import {
 } from 'aws-cdk-lib/aws-cloudfront';
 import { HttpOrigin, S3BucketOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { AttributeType, BillingMode, Table } from 'aws-cdk-lib/aws-dynamodb';
+import { EventBus, Rule } from 'aws-cdk-lib/aws-events';
+import { SqsQueue } from 'aws-cdk-lib/aws-events-targets';
 import { Architecture, Runtime } from 'aws-cdk-lib/aws-lambda';
+import { SqsEventSource } from 'aws-cdk-lib/aws-lambda-event-sources';
+import { Secret } from 'aws-cdk-lib/aws-secretsmanager';
+import { Queue } from 'aws-cdk-lib/aws-sqs';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import type { NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
@@ -152,6 +157,47 @@ export class OrderNowStack extends Stack {
     this.api.addRoutes({ path: '/api/orders', methods: [HttpMethod.POST], integration: ordersIntegration });
     this.api.addRoutes({ path: '/api/orders/{orderId}', methods: [HttpMethod.GET], integration: ordersIntegration });
 
+    // ---------- 第 4 步：付款（Stripe）----------
+    // 保险箱里先放一个占位值；npm run stripe:setup 会写入真的密钥。
+    const stripeSecret = new Secret(this, 'StripeSecret', {
+      secretName: `${PROJECT_NAME}/${stage}/stripe`,
+      description: 'Stripe 测试密钥和 webhook 签名密钥，用 npm run stripe:setup 写入',
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    stripeSecret.grantRead(ordersFn);
+    ordersFn.addEnvironment('STRIPE_SECRET_ARN', stripeSecret.secretArn);
+    this.api.addRoutes({ path: '/api/orders/{orderId}/pay', methods: [HttpMethod.POST], integration: ordersIntegration });
+
+    // 「订单已付款」事件：webhook → EventBridge → SQS（失败 3 次进死信队列）→ 推送 Lambda
+    const bus = new EventBus(this, 'EventBus', { eventBusName: `${PROJECT_NAME}-${stage}` });
+    const deadLetters = new Queue(this, 'OrderPaidDLQ', { retentionPeriod: Duration.days(14) });
+    const orderPaidQueue = new Queue(this, 'OrderPaidQueue', {
+      visibilityTimeout: Duration.seconds(60),
+      deadLetterQueue: { queue: deadLetters, maxReceiveCount: 3 },
+    });
+    new Rule(this, 'OrderPaidRule', {
+      eventBus: bus,
+      eventPattern: { source: ['order-now'], detailType: ['OrderPaid'] },
+      targets: [new SqsQueue(orderPaidQueue)],
+    });
+
+    const webhookFn = this.lambda('StripeWebhookFunction', 'src/payments/webhook-handler.ts', 'POST /api/stripe/webhook：Stripe 付款通知');
+    this.table.grantReadWriteData(webhookFn);
+    stripeSecret.grantRead(webhookFn);
+    bus.grantPutEventsTo(webhookFn);
+    webhookFn.addEnvironment('STRIPE_SECRET_ARN', stripeSecret.secretArn);
+    webhookFn.addEnvironment('EVENT_BUS_NAME', bus.eventBusName);
+    this.api.addRoutes({
+      path: '/api/stripe/webhook',
+      methods: [HttpMethod.POST],
+      integration: new HttpLambdaIntegration('StripeWebhookIntegration', webhookFn),
+    });
+
+    const pushFn = this.lambda('PushFunction', 'src/push/handler.ts', '从队列取「已付款」事件推给后厨');
+    this.table.grantReadWriteData(pushFn); // 读订单 + 清理断开的连接
+    canPush(pushFn);
+    pushFn.addEventSource(new SqsEventSource(orderPaidQueue, { batchSize: 10, reportBatchItemFailures: true }));
+
     // 第 3 步：后厨接口，要员工登录。令牌放在 x-auth-token 头里
     // （CloudFront 转发 Authorization 头有限制，用自定义头最省事）。
     const kitchenFn = this.lambda('KitchenFunction', 'src/kitchen/handler.ts', '后厨：看单、推进状态、标记卖完');
@@ -202,6 +248,9 @@ export class OrderNowStack extends Stack {
       },
     });
 
+    // 付款完成后 Stripe 要跳回我们的网页，所以下单 Lambda 需要知道网址。
+    ordersFn.addEnvironment('SITE_URL', `https://${this.distribution.distributionDomainName}`);
+
     new BucketDeployment(this, 'DeploySite', {
       sources: [
         Source.asset(join(ROOT, 'web')),
@@ -227,6 +276,8 @@ export class OrderNowStack extends Stack {
     new CfnOutput(this, 'WebSocketUrl', { value: wsStage.url });
     new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
     new CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId });
+    new CfnOutput(this, 'StripeSecretArn', { value: stripeSecret.secretArn });
+    new CfnOutput(this, 'OrderPaidDeadLetterQueue', { value: deadLetters.queueName });
     new CfnOutput(this, 'SiteUrl', {
       value: `https://${this.distribution.distributionDomainName}`,
       description: '顾客网页地址。桌码二维码就指向这里加 ?t=<令牌>',

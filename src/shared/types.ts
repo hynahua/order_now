@@ -79,4 +79,6 @@ export interface OrderRecord {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly paymentIntentId?: string;
+  /** 当前这次 Stripe 付款页（Checkout Session）的 ID。 */
+  readonly checkoutSessionId?: string;
 }

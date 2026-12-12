@@ -217,7 +217,7 @@ function openCart() {
           })
           .join('')}
         <div class="cart-line total"><strong>Subtotal</strong><strong>${formatPrice(cents)}</strong></div>
-        <p class="muted small">Any surcharge is shown on the next screen. Prices include GST.</p>
+        <p class="muted small">Any surcharge and payment are on the next screen. Prices include GST.</p>
         <p class="error" id="cart-error" hidden></p>
         <div class="sheet-actions">
           <button class="secondary" id="close-cart">Keep browsing</button>

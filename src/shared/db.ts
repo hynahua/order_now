@@ -4,11 +4,13 @@ import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
   GetCommand,
+  PutCommand,
   QueryCommand,
   TransactWriteCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type { KitchenRepository } from '../kitchen/kitchen-service.ts';
+import type { PaymentRepository } from '../payments/payment-service.ts';
 import type { MenuRepository } from '../menu/menu-service.ts';
 import type { OrderRepository } from '../orders/order-service.ts';
 import type { MenuItemRecord, OrderRecord, RestaurantRecord, TableRecord } from './types.ts';
@@ -225,6 +227,79 @@ export function dynamoKitchenRepository(doc: DynamoDBDocumentClient, tableName: 
           UpdateExpression: 'SET soldOut = :v',
           ConditionExpression: 'attribute_exists(PK)',
           ExpressionAttributeValues: { ':v': soldOut },
+        }),
+      );
+    },
+  };
+}
+
+/** 处理过的 Stripe 事件记 7 天（Stripe 最多重发 3 天）。 */
+const STRIPE_EVENT_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+export function dynamoPaymentRepository(doc: DynamoDBDocumentClient, tableName: string): PaymentRepository {
+  const orders = dynamoOrderRepository(doc, tableName);
+  const stripeEventKey = (eventId: string) => ({ PK: `STRIPE#${eventId}`, SK: 'META' });
+
+  return {
+    getOrder: orders.getOrder,
+
+    async saveCheckoutSession(orderId, sessionId) {
+      await doc.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { PK: orderPk(orderId), SK: ORDER_META_SK },
+          UpdateExpression: 'SET checkoutSessionId = :s',
+          ConditionExpression: 'attribute_exists(PK)',
+          ExpressionAttributeValues: { ':s': sessionId },
+        }),
+      );
+    },
+
+    async markPaid(orderId, paymentIntentId, now) {
+      const order = await orders.getOrder(orderId);
+      if (!order) return undefined;
+      if (order.status !== 'PENDING_PAYMENT' && order.status !== 'PAYMENT_FAILED') return order; // 已经付过
+      try {
+        const res = await doc.send(
+          new UpdateCommand({
+            TableName: tableName,
+            Key: { PK: orderPk(orderId), SK: ORDER_META_SK },
+            UpdateExpression: 'SET #s = :paid, GSI2SK = :gsi2sk, updatedAt = :now' + (paymentIntentId ? ', paymentIntentId = :pi' : ''),
+            ConditionExpression: '#s IN (:pending, :failed)',
+            ExpressionAttributeNames: { '#s': 'status' },
+            ExpressionAttributeValues: {
+              ':paid': 'PAID',
+              ':pending': 'PENDING_PAYMENT',
+              ':failed': 'PAYMENT_FAILED',
+              ':now': now.toISOString(),
+              ':gsi2sk': ordersByDayGsi2Sk('PAID', order.createdAt),
+              ...(paymentIntentId ? { ':pi': paymentIntentId } : {}),
+            },
+            ReturnValues: 'ALL_NEW',
+          }),
+        );
+        return res.Attributes ? stripKeys<OrderRecord>(res.Attributes) : undefined;
+      } catch (err) {
+        if (err instanceof ConditionalCheckFailedException) return orders.getOrder(orderId); // 并发：别人刚改过
+        throw err;
+      }
+    },
+
+    async hasProcessedEvent(eventId) {
+      const res = await doc.send(new GetCommand({ TableName: tableName, Key: stripeEventKey(eventId), ConsistentRead: true }));
+      return Boolean(res.Item);
+    },
+
+    async recordProcessedEvent(eventId, now) {
+      await doc.send(
+        new PutCommand({
+          TableName: tableName,
+          Item: {
+            ...stripeEventKey(eventId),
+            type: 'StripeEvent',
+            processedAt: now.toISOString(),
+            expiresAt: Math.floor(now.getTime() / 1000) + STRIPE_EVENT_TTL_SECONDS,
+          },
         }),
       );
     },

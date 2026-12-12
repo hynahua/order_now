@@ -89,7 +89,7 @@ export async function getOrder(repo: OrderRepository, orderId: string): Promise<
 
 /** 给顾客看的订单：去掉内部字段。 */
 export function publicOrder(order: OrderRecord) {
-  const { paymentIntentId: _pi, ...rest } = order;
+  const { paymentIntentId: _pi, checkoutSessionId: _cs, ...rest } = order;
   return rest;
 }
 

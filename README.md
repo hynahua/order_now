@@ -31,9 +31,12 @@ src/menu/                      菜单接口 Lambda：GET /api/menu/{token}
 src/orders/                    下单接口 Lambda：算价（pricing.ts）、幂等建单、查订单
 src/kitchen/                   后厨接口 Lambda（要员工登录）：看单、推进状态、标记卖完
 src/realtime/                  WebSocket Lambda：连接、断开、心跳；src/shared/notify.ts 负责推送
+src/payments/                  Stripe：开付款页、webhook 验签和去重（不用 Stripe SDK，直接 fetch）
+src/push/                      从 SQS 取「已付款」事件推给后厨
 web/                           纯 HTML + JS，不需要打包：顾客菜单 + 购物车、订单状态页、后厨页 kitchen.html
 scripts/make-qr-codes.ts       npm run qr：生成每张桌的二维码网页
 scripts/add-kitchen-user.ts    npm run kitchen:add-user -- 邮箱：建员工账号
+scripts/stripe-setup.ts        npm run stripe:setup：存 Stripe 密钥、登记 webhook
 test/                          node:test 单元测试
 docs/明天清单.md               部署和手机测试的逐步清单
 ```
@@ -47,7 +50,13 @@ docs/明天清单.md               部署和手机测试的逐步清单
 
 后厨 / 顾客页面 ←── WebSocket (API Gateway) ←── 下单、后厨 Lambda 推送变化
 后厨登录 → Cognito（员工账号池）→ 令牌放在 x-auth-token 头里，API Gateway 验证
+
+付款：订单页 → POST /api/orders/{id}/pay → Stripe Checkout 付款页（卡号只在 Stripe）
+      Stripe → POST /api/stripe/webhook（验签、按事件 ID 去重）→ 订单改成已付款
+             → EventBridge「OrderPaid」→ SQS（失败 3 次进死信队列）→ 推送 Lambda → 后厨
 ```
+
+没运行 `npm run stripe:setup` 之前，新单直接算已付款进后厨；配好之后新单要先付款。
 
 网页和接口共用 CloudFront 一个网址，浏览器不会有跨域问题。
 
@@ -67,7 +76,7 @@ Node 直接跑 `.ts` 只会擦掉类型，不做转换，所以：
 | 1. 扫码看菜单 | 代码完成，待部署 |
 | 2. 下单 | 代码完成，待部署 |
 | 3. 后厨实时 | 代码完成，待部署 |
-| 4. 付款 | |
+| 4. 付款 | 代码完成，待部署 |
 | 5. 后台 | |
 | 6. 优化练习 | |
 | 7. 可选：AI 菜单导入 | |

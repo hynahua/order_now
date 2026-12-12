@@ -147,11 +147,40 @@ describe('第 3 步：后厨和实时推送', () => {
     dev.template.hasResourceProperties('AWS::ApiGatewayV2::Stage', { StageName: 'prod', AutoDeploy: true });
   });
 
-  it('下单和后厨 Lambda 知道往哪推送', () => {
+  it('下单、后厨、推送 Lambda 知道往哪推送', () => {
     const fns = Object.values(dev.template.findResources('AWS::Lambda::Function')).filter(
       (f) => f['Properties']['Environment']?.['Variables']?.['WS_CALLBACK_URL'],
     );
-    assert.equal(fns.length, 2);
+    assert.equal(fns.length, 3);
+  });
+});
+
+describe('第 4 步：付款', () => {
+  it('Stripe 密钥放在 Secrets Manager', () => {
+    dev.template.hasResourceProperties('AWS::SecretsManager::Secret', { Name: 'order-now/dev/stripe' });
+  });
+
+  it('有付款和 webhook 路由，webhook 不需要登录（靠签名验证）', () => {
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'POST /api/orders/{orderId}/pay' });
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Route', {
+      RouteKey: 'POST /api/stripe/webhook',
+      AuthorizationType: 'NONE',
+    });
+  });
+
+  it('「已付款」事件：EventBridge 规则 → SQS，失败 3 次进死信队列', () => {
+    dev.template.hasResourceProperties('AWS::Events::Rule', {
+      EventPattern: { source: ['order-now'], 'detail-type': ['OrderPaid'] },
+    });
+    dev.template.hasResourceProperties('AWS::SQS::Queue', {
+      RedrivePolicy: Match.objectLike({ maxReceiveCount: 3 }),
+    });
+  });
+
+  it('推送 Lambda 从队列取消息，失败只重试那一条', () => {
+    dev.template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
+      FunctionResponseTypes: ['ReportBatchItemFailures'],
+    });
   });
 });
 
