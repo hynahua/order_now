@@ -22,11 +22,27 @@ AWS 账号准备和部署步骤见 [infra/README.md](infra/README.md)。
 ## 目录
 
 ```
-infra/bin/app.ts             CDK 入口
-infra/lib/config.ts          项目名、区域、SSM 前缀
-infra/lib/order-now-stack.ts 主栈（第 0 步只有一个 SSM 参数）
-test/infra/                  CDK 单元测试
+infra/bin/app.ts               CDK 入口
+infra/lib/config.ts            项目名、区域、SSM 前缀
+infra/lib/order-now-stack.ts   主栈：DynamoDB、Lambda、HTTP API、S3 + CloudFront
+infra/seed/demo-restaurant.ts  示范餐厅、桌码令牌、菜单（部署时自动写进 DynamoDB）
+src/shared/                    主键规则、DynamoDB 读写、HTTP 回复
+src/menu/                      菜单接口 Lambda：GET /api/menu/{token}
+web/                           顾客网页（纯 HTML + JS，不需要打包）
+scripts/make-qr-codes.ts       npm run qr：生成每张桌的二维码网页
+test/                          node:test 单元测试
+docs/明天清单.md               部署和手机测试的逐步清单
 ```
+
+## 请求怎么走
+
+```
+手机扫码 → https://xxx.cloudfront.net/?t=<桌码令牌>
+          CloudFront ─┬─ /api/*  → API Gateway (HTTP API) → Lambda → DynamoDB
+                      └─ 其他    → S3（index.html、app.js、style.css）
+```
+
+网页和接口共用 CloudFront 一个网址，浏览器不会有跨域问题。
 
 ## 写 TypeScript 的限制
 
@@ -41,7 +57,7 @@ Node 直接跑 `.ts` 只会擦掉类型，不做转换，所以：
 | 步骤 | 状态 |
 | --- | --- |
 | 0. 准备 | 代码骨架完成，账号和部署待做 |
-| 1. 扫码看菜单 | |
+| 1. 扫码看菜单 | 代码完成，待部署 |
 | 2. 下单 | |
 | 3. 后厨实时 | |
 | 4. 付款 | |

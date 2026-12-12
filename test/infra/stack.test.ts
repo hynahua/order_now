@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { before, describe, it } from 'node:test';
 import { App } from 'aws-cdk-lib';
-import { Template } from 'aws-cdk-lib/assertions';
+import { Match, Template } from 'aws-cdk-lib/assertions';
 import { DEFAULT_REGION } from '../../infra/lib/config.ts';
 import { OrderNowStack } from '../../infra/lib/order-now-stack.ts';
 
@@ -14,33 +14,103 @@ function synth(stage = 'dev') {
   return { stack, template: Template.fromStack(stack) };
 }
 
-describe('OrderNowStack', () => {
+// 打包 Lambda 要几秒，整个文件只 synth 一次。
+let dev: ReturnType<typeof synth>;
+before(() => {
+  dev = synth('dev');
+});
+
+describe('OrderNowStack 基础', () => {
   it('部署到悉尼区域', () => {
-    const { stack } = synth();
-    assert.equal(stack.region, 'ap-southeast-2');
+    assert.equal(dev.stack.region, 'ap-southeast-2');
   });
 
-  it('只有一个 SSM 参数，名字带项目名和环境', () => {
-    const { template } = synth('dev');
-    template.resourceCountIs('AWS::SSM::Parameter', 1);
-    template.hasResourceProperties('AWS::SSM::Parameter', {
+  it('部署标记 SSM 参数，名字带项目名和环境', () => {
+    dev.template.resourceCountIs('AWS::SSM::Parameter', 1);
+    dev.template.hasResourceProperties('AWS::SSM::Parameter', {
       Name: '/order-now/dev/stage',
       Type: 'String',
       Value: 'dev',
-    });
-  });
-
-  it('资源打上 Project 和 Stage 标签', () => {
-    const { template } = synth('dev');
-    template.hasResourceProperties('AWS::SSM::Parameter', {
       Tags: { Project: 'order-now', Stage: 'dev' },
     });
   });
+});
 
-  it('换环境名时参数名跟着变', () => {
-    const { template } = synth('test');
-    template.hasResourceProperties('AWS::SSM::Parameter', {
-      Name: '/order-now/test/stage',
+describe('第 1 步：扫码看菜单', () => {
+  it('一张按需计费的 DynamoDB 表，带 GSI1 和 TTL，删栈时一起删', () => {
+    dev.template.resourceCountIs('AWS::DynamoDB::Table', 1);
+    dev.template.hasResource('AWS::DynamoDB::Table', {
+      DeletionPolicy: 'Delete',
+      Properties: Match.objectLike({
+        TableName: 'order-now-dev',
+        BillingMode: 'PAY_PER_REQUEST',
+        KeySchema: [
+          { AttributeName: 'PK', KeyType: 'HASH' },
+          { AttributeName: 'SK', KeyType: 'RANGE' },
+        ],
+        GlobalSecondaryIndexes: Match.arrayWith([Match.objectLike({ IndexName: 'GSI1' })]),
+        TimeToLiveSpecification: { AttributeName: 'expiresAt', Enabled: true },
+      }),
     });
+  });
+
+  it('菜单 Lambda 用 Node 24 + ARM，知道表名', () => {
+    dev.template.hasResourceProperties('AWS::Lambda::Function', {
+      Runtime: 'nodejs24.x',
+      Architectures: ['arm64'],
+      Environment: { Variables: Match.objectLike({ TABLE_NAME: Match.anyValue() }) },
+    });
+  });
+
+  it('有 GET /api/menu/{token} 路由', () => {
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Route', {
+      RouteKey: 'GET /api/menu/{token}',
+    });
+  });
+
+  it('CloudFront 把 /api/* 转给接口，且不缓存', () => {
+    dev.template.hasResourceProperties('AWS::CloudFront::Distribution', {
+      DistributionConfig: Match.objectLike({
+        DefaultRootObject: 'index.html',
+        CacheBehaviors: Match.arrayWith([
+          Match.objectLike({
+            PathPattern: '/api/*',
+            CachePolicyId: '4135ea2d-6df8-44a3-9df3-4b5a84be39ad', // CachingDisabled
+          }),
+        ]),
+      }),
+    });
+  });
+
+  it('网页桶不公开', () => {
+    dev.template.hasResourceProperties('AWS::S3::Bucket', {
+      PublicAccessBlockConfiguration: {
+        BlockPublicAcls: true,
+        BlockPublicPolicy: true,
+        IgnorePublicAcls: true,
+        RestrictPublicBuckets: true,
+      },
+    });
+  });
+
+  it('部署时写入示范数据', () => {
+    const seeds = dev.template.findResources('Custom::AWS');
+    assert.ok(Object.keys(seeds).length >= 1);
+  });
+
+  it('Lambda 日志只保留一周', () => {
+    dev.template.hasResourceProperties('AWS::Logs::LogGroup', { RetentionInDays: 7 });
+  });
+
+  it('输出网页地址，给二维码脚本用', () => {
+    dev.template.hasOutput('SiteUrl', {});
+  });
+});
+
+describe('换环境名', () => {
+  it('参数名和表名跟着变', () => {
+    const { template } = synth('test');
+    template.hasResourceProperties('AWS::SSM::Parameter', { Name: '/order-now/test/stage' });
+    template.hasResourceProperties('AWS::DynamoDB::Table', { TableName: 'order-now-test' });
   });
 });

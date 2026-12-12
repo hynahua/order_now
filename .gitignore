@@ -5,3 +5,5 @@ cdk.out/
 .DS_Store
 .env
 .env.*
+cdk-outputs.json
+qr-codes.html
