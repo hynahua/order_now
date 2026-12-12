@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#1f3d2b" />
+    <title>Kitchen</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/kitchen.css" />
+  </head>
+  <body class="kitchen">
+    <header class="top kitchen-top">
+      <h1>Kitchen</h1>
+      <nav id="tabs" hidden>
+        <button data-tab="orders" class="active">Orders</button>
+        <button data-tab="menu">Menu</button>
+      </nav>
+      <span id="live" class="live" hidden>●</span>
+      <button id="logout" class="link light" hidden>Log out</button>
+    </header>
+    <div id="sound-banner" class="banner" hidden>Tap anywhere to turn on the new-order sound</div>
+    <main id="app"></main>
+    <script type="module" src="/kitchen.js"></script>
+  </body>
+</html>

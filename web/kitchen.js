@@ -1,0 +1,297 @@
+// 后厨页面：/kitchen.html
+// 登录用 Cognito（直接调 Cognito 的接口，不需要额外的库）；新单和状态变化通过 WebSocket 推过来。
+import { $, escapeHtml, formatPrice, getConfig, connectRealtime, STATUS_LABELS } from './shared.js';
+
+const NEXT = { PAID: ['PREPARING', 'Start'], PREPARING: ['READY', 'Ready'] };
+const COLUMNS = [
+  ['PAID', 'New'],
+  ['PREPARING', 'Preparing'],
+  ['READY', 'Ready'],
+];
+const READY_SHOWN = 8;
+
+let orders = new Map();
+let menuItems = [];
+let tab = 'orders';
+let realtime;
+const freshIds = new Set();
+
+// ---------- 登录（Cognito） ----------
+async function cognito(target, body) {
+  const { region } = await getConfig();
+  const res = await fetch(`https://cognito-idp.${region}.amazonaws.com/`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/x-amz-json-1.1',
+      'x-amz-target': `AWSCognitoIdentityProviderService.${target}`,
+    },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.message ?? 'Login failed');
+  return data;
+}
+
+function saveSession(result, refreshToken) {
+  const s = {
+    idToken: result.IdToken,
+    refreshToken: result.RefreshToken ?? refreshToken,
+    expiresAt: Date.now() + (result.ExpiresIn - 60) * 1000,
+  };
+  localStorage.setItem('kitchenSession', JSON.stringify(s));
+  return s;
+}
+
+async function login(email, password) {
+  const { userPoolClientId } = await getConfig();
+  const data = await cognito('InitiateAuth', {
+    AuthFlow: 'USER_PASSWORD_AUTH',
+    ClientId: userPoolClientId,
+    AuthParameters: { USERNAME: email, PASSWORD: password },
+  });
+  if (!data.AuthenticationResult) throw new Error('This account needs a new password. Run npm run kitchen:add-user again.');
+  saveSession(data.AuthenticationResult);
+}
+
+/** 拿一个有效的登录令牌；快过期时用 refresh token 换新的。 */
+async function idToken() {
+  const s = JSON.parse(localStorage.getItem('kitchenSession') ?? 'null');
+  if (!s) return null;
+  if (Date.now() < s.expiresAt) return s.idToken;
+  try {
+    const { userPoolClientId } = await getConfig();
+    const data = await cognito('InitiateAuth', {
+      AuthFlow: 'REFRESH_TOKEN_AUTH',
+      ClientId: userPoolClientId,
+      AuthParameters: { REFRESH_TOKEN: s.refreshToken },
+    });
+    return saveSession(data.AuthenticationResult, s.refreshToken).idToken;
+  } catch {
+    localStorage.removeItem('kitchenSession');
+    return null;
+  }
+}
+
+async function kitchenApi(path, init = {}) {
+  const token = await idToken();
+  if (!token) {
+    showLogin();
+    throw new Error('Not logged in');
+  }
+  const res = await fetch(path, {
+    ...init,
+    headers: { 'content-type': 'application/json', 'x-auth-token': token },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    localStorage.removeItem('kitchenSession');
+    showLogin();
+  }
+  if (!res.ok) throw new Error(body.error ?? body.message ?? `HTTP ${res.status}`);
+  return body;
+}
+
+// ---------- 提示音 ----------
+let audio;
+function enableSound() {
+  audio ??= new AudioContext();
+  audio.resume();
+  $('#sound-banner').hidden = true;
+}
+function beep() {
+  if (!audio || audio.state !== 'running') return;
+  for (const [i, freq] of [880, 1320].entries()) {
+    const osc = audio.createOscillator();
+    const gain = audio.createGain();
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.2, audio.currentTime + i * 0.18);
+    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + i * 0.18 + 0.16);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(audio.currentTime + i * 0.18);
+    osc.stop(audio.currentTime + i * 0.18 + 0.17);
+  }
+}
+
+// ---------- 页面 ----------
+function showLogin() {
+  realtime?.close();
+  $('#tabs').hidden = $('#logout').hidden = $('#live').hidden = true;
+  $('#app').innerHTML = `
+    <form class="login">
+      <h2>Staff login</h2>
+      <input name="email" type="email" placeholder="Email" autocomplete="username" required>
+      <input name="password" type="password" placeholder="Password" autocomplete="current-password" required>
+      <button class="primary">Log in</button>
+      <p class="error" id="login-error" hidden></p>
+    </form>`;
+  $('.login').onsubmit = async (e) => {
+    e.preventDefault();
+    enableSound(); // 点登录这一下就是「用户手势」，浏览器允许之后播放声音
+    const f = e.target;
+    try {
+      await login(f.email.value.trim(), f.password.value);
+      start();
+    } catch (err) {
+      $('#login-error').textContent = err.message;
+      $('#login-error').hidden = false;
+    }
+  };
+}
+
+const timeAgo = (iso) => {
+  const mins = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  return mins < 1 ? 'just now' : `${mins} min ago`;
+};
+
+function ticket(o) {
+  const next = NEXT[o.status];
+  return `<div class="ticket ${o.status}${freshIds.has(o.orderId) ? ' fresh' : ''}">
+    <div class="ticket-head"><strong>Table ${escapeHtml(o.tableNumber)}</strong><span class="muted">#${escapeHtml(o.code)} · ${timeAgo(o.createdAt)}</span></div>
+    <ul>${o.lines
+      .map(
+        (l) => `<li><strong>${l.quantity} × ${escapeHtml(l.name)}</strong>
+          ${l.options.length ? `<div class="muted small">${escapeHtml(l.options.map((x) => x.choice).join(', '))}</div>` : ''}
+          ${l.note ? `<div class="note small">“${escapeHtml(l.note)}”</div>` : ''}</li>`,
+      )
+      .join('')}</ul>
+    <div class="muted small">${formatPrice(o.totalCents)} · ${escapeHtml(STATUS_LABELS[o.status])}</div>
+    ${next ? `<button class="primary" data-advance="${o.orderId}" data-to="${next[0]}">${next[1]}</button>` : ''}
+  </div>`;
+}
+
+function renderOrders() {
+  const all = [...orders.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  $('#app').innerHTML = `<div class="board">${COLUMNS.map(([status, title]) => {
+    let list = all.filter((o) => o.status === status);
+    if (status === 'READY') list = list.reverse().slice(0, READY_SHOWN);
+    return `<section class="column"><h2>${title} <span class="muted">${list.length}</span></h2>${list.map(ticket).join('') || '<p class="muted small">Nothing here</p>'}</section>`;
+  }).join('')}</div>`;
+  for (const b of document.querySelectorAll('[data-advance]')) {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        const updated = await kitchenApi(`/api/kitchen/orders/${b.dataset.advance}/status`, {
+          method: 'POST',
+          body: JSON.stringify({ status: b.dataset.to }),
+        });
+        upsertOrder(updated, false);
+      } catch (err) {
+        alertInline(err.message);
+        await loadOrders();
+      }
+    };
+  }
+}
+
+function renderMenuAdmin() {
+  $('#app').innerHTML = `<div class="menu-admin">
+    <p class="muted small">Tap to mark an item sold out. Customers see it greyed out straight away.</p>
+    ${menuItems
+      .map(
+        (i) => `<div class="menu-row">
+          <div><strong>${escapeHtml(i.name)}</strong><div class="muted small">${escapeHtml(i.category)} · ${formatPrice(i.priceCents)}</div></div>
+          <button class="toggle${i.soldOut ? ' on' : ''}" data-item="${escapeHtml(i.itemId)}">${i.soldOut ? 'Sold out' : 'Available'}</button>
+        </div>`,
+      )
+      .join('')}
+  </div>`;
+  for (const b of document.querySelectorAll('[data-item]')) {
+    b.onclick = async () => {
+      const item = menuItems.find((i) => i.itemId === b.dataset.item);
+      b.disabled = true;
+      try {
+        await kitchenApi(`/api/kitchen/menu/${encodeURIComponent(item.itemId)}/sold-out`, {
+          method: 'POST',
+          body: JSON.stringify({ soldOut: !item.soldOut }),
+        });
+        item.soldOut = !item.soldOut;
+      } catch (err) {
+        alertInline(err.message);
+      }
+      render();
+    };
+  }
+}
+
+function alertInline(message) {
+  const p = document.createElement('p');
+  p.className = 'error center';
+  p.textContent = message;
+  $('#app').prepend(p);
+  setTimeout(() => p.remove(), 4000);
+}
+
+const render = () => (tab === 'orders' ? renderOrders() : renderMenuAdmin());
+
+function upsertOrder(order, fromPush) {
+  const before = orders.get(order.orderId);
+  if (before && before.updatedAt > order.updatedAt) return; // 旧消息晚到，忽略
+  if (!['PAID', 'PREPARING', 'READY'].includes(order.status)) return;
+  orders.set(order.orderId, order);
+  if (fromPush && !before && order.status === 'PAID') {
+    freshIds.add(order.orderId);
+    setTimeout(() => freshIds.delete(order.orderId), 4000);
+    beep();
+  }
+  if (tab === 'orders') renderOrders();
+}
+
+async function loadOrders() {
+  const data = await kitchenApi('/api/kitchen/orders');
+  orders = new Map(data.orders.map((o) => [o.orderId, o]));
+  if (tab === 'orders') renderOrders();
+}
+
+async function loadMenu() {
+  menuItems = (await kitchenApi('/api/kitchen/menu')).items;
+  if (tab === 'menu') renderMenuAdmin();
+}
+
+function setLive(state) {
+  const el = $('#live');
+  el.hidden = false;
+  el.className = state === 'live' ? 'live' : 'live off';
+  el.textContent = state === 'live' ? '● Live' : '● Reconnecting…';
+}
+
+async function start() {
+  $('#tabs').hidden = $('#logout').hidden = false;
+  if (!audio || audio.state !== 'running') $('#sound-banner').hidden = false;
+  await Promise.all([loadOrders(), loadMenu()]);
+  realtime = connectRealtime(async () => ({ role: 'kitchen', token: await idToken() }), {
+    onStatus: setLive,
+    // 每次（重新）连上都补拉一次，断线期间的新单不会漏
+    onOpen: () => loadOrders().catch(console.error),
+    onMessage: (msg) => {
+      if (msg.type === 'order') upsertOrder(msg.order, true);
+      if (msg.type === 'menu') {
+        const item = menuItems.find((i) => i.itemId === msg.itemId);
+        if (item) item.soldOut = msg.soldOut;
+        if (tab === 'menu') renderMenuAdmin();
+      }
+    },
+  });
+  // 「x 分钟前」每分钟刷新一次
+  setInterval(() => tab === 'orders' && renderOrders(), 60000);
+}
+
+// ---------- 启动 ----------
+for (const b of document.querySelectorAll('#tabs button')) {
+  b.onclick = () => {
+    tab = b.dataset.tab;
+    for (const x of document.querySelectorAll('#tabs button')) x.classList.toggle('active', x === b);
+    render();
+  };
+}
+$('#logout').onclick = () => {
+  localStorage.removeItem('kitchenSession');
+  showLogin();
+};
+$('#sound-banner').onclick = enableSound;
+
+if (await idToken()) {
+  document.addEventListener('click', enableSound, { once: true });
+  start().catch((err) => alertInline(err.message));
+} else {
+  showLogin();
+}

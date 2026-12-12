@@ -12,12 +12,27 @@
     "typecheck": "tsc --noEmit",
     "infra:synth": "cdk synth",
     "infra:diff": "cdk diff",
-    "infra:deploy": "cdk deploy",
-    "infra:destroy": "cdk destroy"
+    "infra:deploy": "cdk deploy --require-approval never --outputs-file cdk-outputs.json",
+    "infra:destroy": "cdk destroy",
+    "qr": "node scripts/make-qr-codes.ts",
+    "kitchen:add-user": "node scripts/add-kitchen-user.ts",
+    "stripe:setup": "node scripts/stripe-setup.ts"
   },
   "devDependencies": {
+    "@aws-sdk/client-apigatewaymanagementapi": "^3.1189.0",
+    "@aws-sdk/client-cognito-identity-provider": "^3.1189.0",
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-eventbridge": "^3.1189.0",
+    "@aws-sdk/client-secrets-manager": "^3.1189.0",
+    "@aws-sdk/lib-dynamodb": "^3.1189.0",
+    "@aws-sdk/util-dynamodb": "^3.996.10",
+    "@types/aws-lambda": "^8.10.165",
     "@types/node": "^24.19.5",
+    "@types/qrcode": "^1.5.6",
     "aws-cdk": "^2.1149.0",
+    "aws-jwt-verify": "^5.2.1",
+    "esbuild": "^0.28.2",
+    "qrcode": "^1.5.4",
     "typescript": "^7.0.2"
   },
   "dependencies": {

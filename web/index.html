@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#1f3d2b" />
+    <title>Menu</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div>
+        <h1 id="restaurant-name">Loading…</h1>
+        <p id="table-label" class="muted"></p>
+      </div>
+    </header>
+    <nav id="category-nav" class="category-nav" aria-label="Menu categories"></nav>
+    <main id="app">
+      <p class="muted center">Loading menu…</p>
+    </main>
+    <div id="cart-bar" class="cart-bar" hidden></div>
+    <dialog id="item-dialog"></dialog>
+    <dialog id="cart-dialog"></dialog>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>
