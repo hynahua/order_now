@@ -1,9 +1,11 @@
 // 订单状态页：/order.html?id=<订单ID>
-// 第 2 步先用「轮询」：每隔几秒问一次服务器状态变了没有。
-import { $, api, escapeHtml, formatPrice, optionSummary, STATUS_LABELS } from './shared.js';
+// 第 2 步用「轮询」：每隔几秒问一次服务器。第 3 步加了 WebSocket 推送，
+// 状态一变马上更新；轮询保留但放慢，作为推送断开时的后备。
+import { $, api, connectRealtime, escapeHtml, formatPrice, optionSummary, STATUS_LABELS } from './shared.js';
 
 const orderId = new URLSearchParams(location.search).get('id');
-const POLL_MS = 4000;
+const POLL_MS = 15000;
+let current = null;
 const STEPS = ['PAID', 'PREPARING', 'READY'];
 
 export function renderOrder(order) {
@@ -53,7 +55,7 @@ let timer;
 async function refresh() {
   try {
     const order = await api(`/api/orders/${encodeURIComponent(orderId)}`);
-    renderOrder(order);
+    show(order);
     if (order.status === 'READY') return; // 出餐了，不用再问
   } catch (err) {
     if (err.status === 404 || err.status === 400) {
@@ -65,10 +67,26 @@ async function refresh() {
   timer = setTimeout(refresh, POLL_MS);
 }
 
+function show(order) {
+  if (current && current.updatedAt > order.updatedAt) return; // 旧消息晚到，忽略
+  current = order;
+  renderOrder(order);
+}
+
 if (!orderId) {
   $('#app').innerHTML = '<p class="center error">Order not found.</p>';
 } else {
   refresh();
+  connectRealtime(
+    { orderId },
+    {
+      onMessage: (msg) => msg.type === 'order' && msg.order.orderId === orderId && show(msg.order),
+      onOpen: () => {
+        clearTimeout(timer);
+        refresh();
+      },
+    },
+  );
 }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {

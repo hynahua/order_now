@@ -35,3 +35,58 @@ export const STATUS_LABELS = {
 export function optionSummary(options) {
   return options.map((o) => o.choice).join(', ');
 }
+
+// ---------- 部署信息（config.json 部署时生成） ----------
+let configPromise;
+export function getConfig() {
+  configPromise ??= fetch('/config.json').then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  return configPromise;
+}
+
+/**
+ * 连上 WebSocket 收推送。断了会自动重连（等 1、2、4…最多 30 秒），
+ * 每次连上都调用 onOpen：页面在这里重新拉一遍数据，补上断开期间漏掉的变化。
+ * 每 5 分钟发一次 ping，避免 API Gateway 空闲 10 分钟断开。
+ */
+export function connectRealtime(params, { onMessage, onOpen, onStatus } = {}) {
+  let ws;
+  let retry = 0;
+  let pingTimer;
+  let stopped = false;
+
+  async function open() {
+    const { wsUrl } = await getConfig();
+    if (!wsUrl || stopped) return;
+    const p = typeof params === 'function' ? await params() : params;
+    ws = new WebSocket(`${wsUrl}?${new URLSearchParams(p)}`);
+    ws.onopen = () => {
+      retry = 0;
+      onStatus?.('live');
+      onOpen?.();
+      pingTimer = setInterval(() => ws.readyState === 1 && ws.send('{"action":"ping"}'), 5 * 60 * 1000);
+    };
+    ws.onmessage = (e) => {
+      try {
+        onMessage?.(JSON.parse(e.data));
+      } catch (err) {
+        console.warn('bad message', err);
+      }
+    };
+    ws.onclose = () => {
+      clearInterval(pingTimer);
+      if (stopped) return;
+      onStatus?.('reconnecting');
+      const delay = Math.min(30000, 1000 * 2 ** retry++);
+      setTimeout(open, delay);
+    };
+  }
+  open();
+  // 手机锁屏再打开时，连接常常已经断了：马上重连。
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && ws && ws.readyState > 1) {
+      retry = 0;
+      open();
+    }
+  });
+  return { close: () => ((stopped = true), ws?.close()) };
+}

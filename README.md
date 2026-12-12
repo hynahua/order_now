@@ -29,8 +29,11 @@ infra/seed/demo-restaurant.ts  示范餐厅、桌码令牌、菜单（部署时�
 src/shared/                    主键规则、DynamoDB 读写、HTTP 回复
 src/menu/                      菜单接口 Lambda：GET /api/menu/{token}
 src/orders/                    下单接口 Lambda：算价（pricing.ts）、幂等建单、查订单
-web/                           顾客网页（纯 HTML + JS，不需要打包）：菜单 + 购物车、订单状态页
+src/kitchen/                   后厨接口 Lambda（要员工登录）：看单、推进状态、标记卖完
+src/realtime/                  WebSocket Lambda：连接、断开、心跳；src/shared/notify.ts 负责推送
+web/                           纯 HTML + JS，不需要打包：顾客菜单 + 购物车、订单状态页、后厨页 kitchen.html
 scripts/make-qr-codes.ts       npm run qr：生成每张桌的二维码网页
+scripts/add-kitchen-user.ts    npm run kitchen:add-user -- 邮箱：建员工账号
 test/                          node:test 单元测试
 docs/明天清单.md               部署和手机测试的逐步清单
 ```
@@ -41,6 +44,9 @@ docs/明天清单.md               部署和手机测试的逐步清单
 手机扫码 → https://xxx.cloudfront.net/?t=<桌码令牌>
           CloudFront ─┬─ /api/*  → API Gateway (HTTP API) → Lambda → DynamoDB
                       └─ 其他    → S3（index.html、app.js、style.css）
+
+后厨 / 顾客页面 ←── WebSocket (API Gateway) ←── 下单、后厨 Lambda 推送变化
+后厨登录 → Cognito（员工账号池）→ 令牌放在 x-auth-token 头里，API Gateway 验证
 ```
 
 网页和接口共用 CloudFront 一个网址，浏览器不会有跨域问题。
@@ -60,7 +66,7 @@ Node 直接跑 `.ts` 只会擦掉类型，不做转换，所以：
 | 0. 准备 | 代码骨架完成，账号和部署待做 |
 | 1. 扫码看菜单 | 代码完成，待部署 |
 | 2. 下单 | 代码完成，待部署 |
-| 3. 后厨实时 | |
+| 3. 后厨实时 | 代码完成，待部署 |
 | 4. 付款 | |
 | 5. 后台 | |
 | 6. 优化练习 | |

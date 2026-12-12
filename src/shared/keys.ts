@@ -25,3 +25,9 @@ export const idempotencyPk = (key: string) => `IDEMP#${key}`;
 /** GSI2：后厨按「餐厅 + 日期」查当天的单，SK 以状态开头方便只查某种状态。 */
 export const ordersByDayGsi2Pk = (restaurantId: string, businessDate: string) => `R#${restaurantId}#${businessDate}`;
 export const ordersByDayGsi2Sk = (status: string, createdAt: string) => `${status}#${createdAt}`;
+
+/** WebSocket 连接：挂在餐厅分区下，角色是 kitchen 或 customer。 */
+export type ConnectionRole = 'kitchen' | 'customer';
+export const connectionSkPrefix = (role: ConnectionRole) => `CONN#${role}#`;
+export const connectionSk = (role: ConnectionRole, connectionId: string) => `${connectionSkPrefix(role)}${connectionId}`;
+export const connectionGsi1Pk = (connectionId: string) => `CONN#${connectionId}`;

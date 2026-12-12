@@ -1,6 +1,6 @@
 // 顾客菜单页。网址形如 https://xxx.cloudfront.net/?t=<桌码令牌>
 // 接口和网页在同一个网址下（CloudFront 把 /api/* 转给接口），所以直接 fetch('/api/...')。
-import { $, api, escapeHtml, formatPrice, optionSummary } from './shared.js';
+import { $, api, connectRealtime, escapeHtml, formatPrice, optionSummary } from './shared.js';
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
@@ -301,6 +301,25 @@ async function main() {
   loadCart();
   try {
     await loadMenu();
+    // 第 3 步：后厨标记卖完时，菜单上马上变灰（不用刷新）。
+    let first = true;
+    connectRealtime(
+      { t: token },
+      {
+        onOpen: () => (first ? (first = false) : loadMenu().catch(console.error)),
+        onMessage: (msg) => {
+          if (msg.type !== 'menu') return;
+          const item = findItem(msg.itemId);
+          if (!item) return;
+          item.soldOut = msg.soldOut;
+          if (msg.soldOut) {
+            cart = cart.filter((l) => l.itemId !== msg.itemId);
+            saveCart();
+          }
+          renderMenu();
+        },
+      },
+    );
   } catch (err) {
     console.error(err);
     if (err.status === 404 || err.status === 400) {

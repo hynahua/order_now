@@ -3,8 +3,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CfnOutput, Duration, RemovalPolicy, Stack, Tags } from 'aws-cdk-lib';
 import type { StackProps } from 'aws-cdk-lib';
-import { HttpApi, HttpMethod } from 'aws-cdk-lib/aws-apigatewayv2';
-import { HttpLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import { HttpApi, HttpMethod, WebSocketApi, WebSocketStage } from 'aws-cdk-lib/aws-apigatewayv2';
+import { HttpUserPoolAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
+import { HttpLambdaIntegration, WebSocketLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import { AccountRecovery, StringAttribute, UserPool } from 'aws-cdk-lib/aws-cognito';
 import {
   AllowedMethods,
   CachePolicy,
@@ -19,7 +21,7 @@ import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import type { NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { BlockPublicAccess, Bucket, BucketEncryption } from 'aws-cdk-lib/aws-s3';
-import { BucketDeployment, Source } from 'aws-cdk-lib/aws-s3-deployment';
+import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
 import { marshall } from '@aws-sdk/util-dynamodb';
@@ -87,6 +89,47 @@ export class OrderNowStack extends Stack {
 
     this.seedDemoData();
 
+    // ---------- 第 3 步：员工登录（Cognito）----------
+    // 员工账号不开放注册，用 npm run kitchen:add-user 建。
+    const userPool = new UserPool(this, 'StaffUserPool', {
+      userPoolName: `${PROJECT_NAME}-${stage}-staff`,
+      selfSignUpEnabled: false,
+      signInAliases: { email: true },
+      customAttributes: { restaurantId: new StringAttribute({ mutable: true }) },
+      passwordPolicy: { minLength: 8, requireLowercase: true, requireUppercase: true, requireDigits: true, requireSymbols: false },
+      accountRecovery: AccountRecovery.NONE,
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    const userPoolClient = userPool.addClient('KitchenWebClient', {
+      authFlows: { userPassword: true },
+      generateSecret: false,
+      idTokenValidity: Duration.hours(8),
+      refreshTokenValidity: Duration.days(7),
+    });
+
+    // ---------- 第 3 步：实时推送（WebSocket API）----------
+    const realtimeFn = this.lambda('RealtimeFunction', 'src/realtime/handler.ts', 'WebSocket 连接、断开、心跳', {
+      environment: {
+        TABLE_NAME: this.table.tableName,
+        USER_POOL_ID: userPool.userPoolId,
+        USER_POOL_CLIENT_ID: userPoolClient.userPoolClientId,
+      },
+    });
+    this.table.grantReadWriteData(realtimeFn);
+    const realtimeIntegration = new WebSocketLambdaIntegration('RealtimeIntegration', realtimeFn);
+    const wsApi = new WebSocketApi(this, 'WebSocketApi', {
+      apiName: `${PROJECT_NAME}-${stage}-realtime`,
+      connectRouteOptions: { integration: realtimeIntegration },
+      disconnectRouteOptions: { integration: realtimeIntegration },
+      defaultRouteOptions: { integration: realtimeIntegration },
+    });
+    const wsStage = new WebSocketStage(this, 'WebSocketStage', { webSocketApi: wsApi, stageName: 'prod', autoDeploy: true });
+    /** 会往页面推消息的 Lambda 都加这两样：推送地址 + 推送权限。 */
+    const canPush = (fn: NodejsFunction) => {
+      fn.addEnvironment('WS_CALLBACK_URL', wsStage.callbackUrl);
+      wsStage.grantManagementApiAccess(fn);
+    };
+
     // ---------- 接口：HTTP API + Lambda ----------
     const menuFn = this.lambda('MenuFunction', 'src/menu/handler.ts', 'GET /api/menu/{token}：扫码后读菜单');
     this.table.grantReadData(menuFn);
@@ -104,9 +147,29 @@ export class OrderNowStack extends Stack {
     // 第 2 步：下单和查订单
     const ordersFn = this.lambda('OrdersFunction', 'src/orders/handler.ts', 'POST /api/orders、GET /api/orders/{orderId}');
     this.table.grantReadWriteData(ordersFn);
+    canPush(ordersFn);
     const ordersIntegration = new HttpLambdaIntegration('OrdersIntegration', ordersFn);
     this.api.addRoutes({ path: '/api/orders', methods: [HttpMethod.POST], integration: ordersIntegration });
     this.api.addRoutes({ path: '/api/orders/{orderId}', methods: [HttpMethod.GET], integration: ordersIntegration });
+
+    // 第 3 步：后厨接口，要员工登录。令牌放在 x-auth-token 头里
+    // （CloudFront 转发 Authorization 头有限制，用自定义头最省事）。
+    const kitchenFn = this.lambda('KitchenFunction', 'src/kitchen/handler.ts', '后厨：看单、推进状态、标记卖完');
+    this.table.grantReadWriteData(kitchenFn);
+    canPush(kitchenFn);
+    const staffAuthorizer = new HttpUserPoolAuthorizer('StaffAuthorizer', userPool, {
+      userPoolClients: [userPoolClient],
+      identitySource: ['$request.header.x-auth-token'],
+    });
+    const kitchenIntegration = new HttpLambdaIntegration('KitchenIntegration', kitchenFn);
+    for (const [path, method] of [
+      ['/api/kitchen/orders', HttpMethod.GET],
+      ['/api/kitchen/orders/{orderId}/status', HttpMethod.POST],
+      ['/api/kitchen/menu', HttpMethod.GET],
+      ['/api/kitchen/menu/{itemId}/sold-out', HttpMethod.POST],
+    ] as const) {
+      this.api.addRoutes({ path, methods: [method], integration: kitchenIntegration, authorizer: staffAuthorizer });
+    }
 
     // ---------- 网页：S3 + CloudFront ----------
     const siteBucket = new Bucket(this, 'SiteBucket', {
@@ -140,8 +203,18 @@ export class OrderNowStack extends Stack {
     });
 
     new BucketDeployment(this, 'DeploySite', {
-      sources: [Source.asset(join(ROOT, 'web'))],
+      sources: [
+        Source.asset(join(ROOT, 'web')),
+        // 网页需要知道的部署信息（WebSocket 地址、登录用的 ID），部署时生成。
+        Source.jsonData('config.json', {
+          region: this.region,
+          userPoolClientId: userPoolClient.userPoolClientId,
+          wsUrl: wsStage.url,
+        }),
+      ],
       destinationBucket: siteBucket,
+      // 浏览器每次都先问一下有没有新版本，部署后刷新就能看到最新页面。
+      cacheControl: [CacheControl.fromString('no-cache')],
       distribution: this.distribution,
       distributionPaths: ['/*'],
       memoryLimit: 256,
@@ -151,6 +224,9 @@ export class OrderNowStack extends Stack {
     new CfnOutput(this, 'StageParameterName', { value: stageParam.parameterName });
     new CfnOutput(this, 'TableName', { value: this.table.tableName });
     new CfnOutput(this, 'ApiUrl', { value: this.api.apiEndpoint });
+    new CfnOutput(this, 'WebSocketUrl', { value: wsStage.url });
+    new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
+    new CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId });
     new CfnOutput(this, 'SiteUrl', {
       value: `https://${this.distribution.distributionDomainName}`,
       description: '顾客网页地址。桌码二维码就指向这里加 ?t=<令牌>',

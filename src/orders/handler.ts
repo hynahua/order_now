@@ -1,10 +1,14 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { createDocClient, dynamoOrderRepository, tableNameFromEnv } from '../shared/db.ts';
+import { notifierFromEnv } from '../shared/notify.ts';
 import { errorJson, json, parseJsonBody } from '../shared/http.ts';
 import { createOrder, getOrder, publicOrder } from './order-service.ts';
 import type { CreateOrderInput } from './order-service.ts';
 
-const repo = dynamoOrderRepository(createDocClient(), tableNameFromEnv());
+const doc = createDocClient();
+const tableName = tableNameFromEnv();
+const repo = dynamoOrderRepository(doc, tableName);
+const notifier = notifierFromEnv(doc, tableName);
 
 /**
  * POST /api/orders          顾客下单
@@ -17,6 +21,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         const body = parseJsonBody<CreateOrderInput>(event);
         if (!body) return errorJson(400, 'Invalid JSON');
         const result = await createOrder(repo, body);
+        // 新单直接是「已付款」时（还没接 Stripe），马上推给后厨。
+        if (result.ok && result.status === 201 && result.value.status === 'PAID') {
+          await notifier.orderChanged(result.value);
+        }
         return result.ok ? json(result.status, publicOrder(result.value)) : errorJson(result.status, result.message);
       }
       case 'GET /api/orders/{orderId}': {

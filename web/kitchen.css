@@ -1,0 +1,33 @@
+.kitchen main { max-width: none; padding: 1rem; }
+.kitchen-top { display: flex; align-items: center; gap: 1rem; padding: 0.75rem 1rem; }
+.kitchen-top h1 { font-size: 1.2rem; }
+.kitchen-top nav { display: flex; gap: 0.25rem; }
+.kitchen-top nav button { background: transparent; color: #cfe0d4; border: 1px solid #456b53; border-radius: 8px; padding: 0.35rem 0.8rem; }
+.kitchen-top nav button.active { background: #fff; color: var(--green); }
+.live { margin-left: auto; color: #7bd88f; font-size: 0.9rem; }
+.live.off { color: #f0a35e; }
+.link.light { color: #fff; }
+.banner { background: #fff3cd; padding: 0.6rem 1rem; text-align: center; cursor: pointer; }
+
+.login { max-width: 22rem; margin: 3rem auto; display: grid; gap: 0.75rem; }
+.login input { padding: 0.7rem; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+
+.board { display: grid; grid-template-columns: repeat(3, minmax(16rem, 1fr)); gap: 1rem; align-items: start; overflow-x: auto; }
+.column h2 { font-size: 1rem; margin-bottom: 0.5rem; display: flex; justify-content: space-between; }
+.ticket { background: #fff; border-radius: 12px; padding: 0.9rem; margin-bottom: 0.75rem; border-left: 6px solid var(--line); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+.ticket.PAID { border-left-color: var(--accent); }
+.ticket.PREPARING { border-left-color: #e0a526; }
+.ticket.READY { border-left-color: var(--green); opacity: 0.75; }
+.ticket.fresh { animation: flash 1.2s ease-in-out 3; }
+@keyframes flash { 50% { background: #fff3cd; } }
+.ticket-head { display: flex; justify-content: space-between; align-items: baseline; }
+.ticket-head strong { font-size: 1.3rem; }
+.ticket ul { padding-left: 1.1rem; margin: 0.5rem 0; }
+.ticket li { margin: 0.25rem 0; }
+.ticket .note { color: var(--accent); font-weight: 600; }
+.ticket button { width: 100%; margin-top: 0.4rem; }
+
+.menu-admin { max-width: 40rem; }
+.menu-row { display: flex; justify-content: space-between; align-items: center; padding: 0.7rem 0; border-bottom: 1px solid var(--line); }
+.toggle { padding: 0.45rem 0.9rem; border-radius: 999px; border: 1px solid var(--line); background: #fff; }
+.toggle.on { background: var(--accent); color: #fff; border-color: var(--accent); }

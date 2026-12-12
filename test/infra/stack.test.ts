@@ -120,6 +120,41 @@ describe('第 2 步：下单', () => {
   });
 });
 
+describe('第 3 步：后厨和实时推送', () => {
+  it('员工账号池：不开放注册，密码规则和提示一致', () => {
+    dev.template.hasResourceProperties('AWS::Cognito::UserPool', {
+      AdminCreateUserConfig: { AllowAdminCreateUserOnly: true },
+      Policies: { PasswordPolicy: Match.objectLike({ MinimumLength: 8, RequireSymbols: false }) },
+    });
+  });
+
+  it('后厨接口都要登录', () => {
+    const routes = dev.template.findResources('AWS::ApiGatewayV2::Route');
+    const kitchen = Object.values(routes).filter((r) => String(r['Properties']['RouteKey']).includes('/api/kitchen/'));
+    assert.equal(kitchen.length, 4);
+    for (const r of kitchen) assert.equal(r['Properties']['AuthorizationType'], 'JWT');
+  });
+
+  it('顾客接口不需要登录', () => {
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Route', {
+      RouteKey: 'POST /api/orders',
+      AuthorizationType: 'NONE',
+    });
+  });
+
+  it('有 WebSocket API 和 prod 阶段', () => {
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Api', { ProtocolType: 'WEBSOCKET' });
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Stage', { StageName: 'prod', AutoDeploy: true });
+  });
+
+  it('下单和后厨 Lambda 知道往哪推送', () => {
+    const fns = Object.values(dev.template.findResources('AWS::Lambda::Function')).filter(
+      (f) => f['Properties']['Environment']?.['Variables']?.['WS_CALLBACK_URL'],
+    );
+    assert.equal(fns.length, 2);
+  });
+});
+
 describe('换环境名', () => {
   it('参数名和表名跟着变', () => {
     const { template } = synth('test');

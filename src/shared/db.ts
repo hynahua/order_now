@@ -1,6 +1,14 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  QueryCommand,
+  TransactWriteCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
+import type { KitchenRepository } from '../kitchen/kitchen-service.ts';
 import type { MenuRepository } from '../menu/menu-service.ts';
 import type { OrderRepository } from '../orders/order-service.ts';
 import type { MenuItemRecord, OrderRecord, RestaurantRecord, TableRecord } from './types.ts';
@@ -9,6 +17,7 @@ import {
   ORDER_META_SK,
   RESTAURANT_META_SK,
   idempotencyPk,
+  itemSk,
   orderPk,
   ordersByDayGsi2Pk,
   ordersByDayGsi2Sk,
@@ -152,6 +161,72 @@ export function dynamoOrderRepository(doc: DynamoDBDocumentClient, tableName: st
         if (!existing) throw new Error(`幂等记录存在但找不到订单：${idempotencyKey}`);
         return { created: false, order: existing };
       }
+    },
+  };
+}
+
+export function dynamoKitchenRepository(doc: DynamoDBDocumentClient, tableName: string): KitchenRepository {
+  const orders = dynamoOrderRepository(doc, tableName);
+  return {
+    getRestaurant: orders.getRestaurant,
+    listMenuItems: orders.listMenuItems,
+    getOrder: orders.getOrder,
+
+    async listOrdersForDay(restaurantId, businessDate) {
+      const out: OrderRecord[] = [];
+      let startKey: Record<string, unknown> | undefined;
+      do {
+        const res = await doc.send(
+          new QueryCommand({
+            TableName: tableName,
+            IndexName: GSI2_NAME,
+            KeyConditionExpression: 'GSI2PK = :pk',
+            ExpressionAttributeValues: { ':pk': ordersByDayGsi2Pk(restaurantId, businessDate) },
+            ExclusiveStartKey: startKey,
+          }),
+        );
+        for (const row of res.Items ?? []) out.push(stripKeys<OrderRecord>(row));
+        startKey = res.LastEvaluatedKey;
+      } while (startKey);
+      return out;
+    },
+
+    async updateOrderStatus(order, from, to, now) {
+      const updatedAt = now.toISOString();
+      try {
+        const res = await doc.send(
+          new UpdateCommand({
+            TableName: tableName,
+            Key: { PK: orderPk(order.orderId), SK: ORDER_META_SK },
+            UpdateExpression: 'SET #s = :to, GSI2SK = :gsi2sk, updatedAt = :now',
+            ConditionExpression: '#s = :from',
+            ExpressionAttributeNames: { '#s': 'status' },
+            ExpressionAttributeValues: {
+              ':to': to,
+              ':from': from,
+              ':now': updatedAt,
+              ':gsi2sk': ordersByDayGsi2Sk(to, order.createdAt),
+            },
+            ReturnValues: 'ALL_NEW',
+          }),
+        );
+        return res.Attributes ? stripKeys<OrderRecord>(res.Attributes) : undefined;
+      } catch (err) {
+        if (err instanceof ConditionalCheckFailedException) return undefined;
+        throw err;
+      }
+    },
+
+    async setSoldOut(item, soldOut) {
+      await doc.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { PK: restaurantPk(item.restaurantId), SK: itemSk(item.category, item.itemId) },
+          UpdateExpression: 'SET soldOut = :v',
+          ConditionExpression: 'attribute_exists(PK)',
+          ExpressionAttributeValues: { ':v': soldOut },
+        }),
+      );
     },
   };
 }
