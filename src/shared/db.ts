@@ -1,10 +1,26 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb';
 import type { MenuRepository } from '../menu/menu-service.ts';
-import type { MenuItemRecord, RestaurantRecord, TableRecord } from './types.ts';
-import { ITEM_SK_PREFIX, RESTAURANT_META_SK, qrGsi1Pk, restaurantPk } from './keys.ts';
+import type { OrderRepository } from '../orders/order-service.ts';
+import type { MenuItemRecord, OrderRecord, RestaurantRecord, TableRecord } from './types.ts';
+import {
+  ITEM_SK_PREFIX,
+  ORDER_META_SK,
+  RESTAURANT_META_SK,
+  idempotencyPk,
+  orderPk,
+  ordersByDayGsi2Pk,
+  ordersByDayGsi2Sk,
+  qrGsi1Pk,
+  restaurantPk,
+} from './keys.ts';
 
 export const GSI1_NAME = 'GSI1';
+export const GSI2_NAME = 'GSI2';
+
+/** 幂等记录保留 24 小时，之后 DynamoDB 的 TTL 自动删掉。 */
+const IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
 
 /** 表名由 CDK 通过环境变量 TABLE_NAME 传进 Lambda。 */
 export function tableNameFromEnv(): string {
@@ -20,7 +36,7 @@ export function createDocClient(): DynamoDBDocumentClient {
 }
 
 /** 去掉 PK/SK/GSI 这些「门牌号」字段，只留业务数据。 */
-function stripKeys<T>(row: Record<string, unknown>): T {
+export function stripKeys<T>(row: Record<string, unknown>): T {
   const { PK: _pk, SK: _sk, GSI1PK: _g1pk, GSI1SK: _g1sk, GSI2PK: _g2pk, GSI2SK: _g2sk, type: _t, ...rest } = row;
   return rest as T;
 }
@@ -67,6 +83,75 @@ export function dynamoMenuRepository(doc: DynamoDBDocumentClient, tableName: str
         startKey = res.LastEvaluatedKey;
       } while (startKey);
       return items;
+    },
+  };
+}
+
+/** 订单在 DynamoDB 里的完整一行（业务字段 + 主键 + GSI2 键）。 */
+export function orderRow(order: OrderRecord): Record<string, unknown> {
+  return {
+    PK: orderPk(order.orderId),
+    SK: ORDER_META_SK,
+    GSI2PK: ordersByDayGsi2Pk(order.restaurantId, order.businessDate),
+    GSI2SK: ordersByDayGsi2Sk(order.status, order.createdAt),
+    type: 'Order',
+    ...order,
+  };
+}
+
+export function dynamoOrderRepository(doc: DynamoDBDocumentClient, tableName: string): OrderRepository {
+  const menu = dynamoMenuRepository(doc, tableName);
+
+  async function getOrder(orderId: string): Promise<OrderRecord | undefined> {
+    const res = await doc.send(
+      new GetCommand({ TableName: tableName, Key: { PK: orderPk(orderId), SK: ORDER_META_SK }, ConsistentRead: true }),
+    );
+    return res.Item ? stripKeys<OrderRecord>(res.Item) : undefined;
+  }
+
+  return {
+    ...menu,
+    getOrder,
+
+    async createOrderOnce(order, idempotencyKey) {
+      const expiresAt = Math.floor(Date.parse(order.createdAt) / 1000) + IDEMPOTENCY_TTL_SECONDS;
+      try {
+        await doc.send(
+          new TransactWriteCommand({
+            TransactItems: [
+              {
+                Put: {
+                  TableName: tableName,
+                  Item: { PK: idempotencyPk(idempotencyKey), SK: 'META', type: 'Idempotency', orderId: order.orderId, expiresAt },
+                  ConditionExpression: 'attribute_not_exists(PK)',
+                },
+              },
+              {
+                Put: {
+                  TableName: tableName,
+                  Item: orderRow(order),
+                  ConditionExpression: 'attribute_not_exists(PK)',
+                },
+              },
+            ],
+          }),
+        );
+        return { created: true, order };
+      } catch (err) {
+        const isDuplicate =
+          err instanceof TransactionCanceledException &&
+          err.CancellationReasons?.[0]?.Code === 'ConditionalCheckFailed';
+        if (!isDuplicate) throw err;
+
+        // 同一个幂等键之前已经建过单：找出那张单原样返回。
+        const prior = await doc.send(
+          new GetCommand({ TableName: tableName, Key: { PK: idempotencyPk(idempotencyKey), SK: 'META' }, ConsistentRead: true }),
+        );
+        const priorId = prior.Item?.['orderId'];
+        const existing = typeof priorId === 'string' ? await getOrder(priorId) : undefined;
+        if (!existing) throw new Error(`幂等记录存在但找不到订单：${idempotencyKey}`);
+        return { created: false, order: existing };
+      }
     },
   };
 }

@@ -78,6 +78,12 @@ export class OrderNowStack extends Stack {
       partitionKey: { name: 'GSI1PK', type: AttributeType.STRING },
       sortKey: { name: 'GSI1SK', type: AttributeType.STRING },
     });
+    // 第 2 步：后厨按「餐厅 + 日期」查当天的单。
+    this.table.addGlobalSecondaryIndex({
+      indexName: 'GSI2',
+      partitionKey: { name: 'GSI2PK', type: AttributeType.STRING },
+      sortKey: { name: 'GSI2SK', type: AttributeType.STRING },
+    });
 
     this.seedDemoData();
 
@@ -94,6 +100,13 @@ export class OrderNowStack extends Stack {
       methods: [HttpMethod.GET],
       integration: new HttpLambdaIntegration('MenuIntegration', menuFn),
     });
+
+    // 第 2 步：下单和查订单
+    const ordersFn = this.lambda('OrdersFunction', 'src/orders/handler.ts', 'POST /api/orders、GET /api/orders/{orderId}');
+    this.table.grantReadWriteData(ordersFn);
+    const ordersIntegration = new HttpLambdaIntegration('OrdersIntegration', ordersFn);
+    this.api.addRoutes({ path: '/api/orders', methods: [HttpMethod.POST], integration: ordersIntegration });
+    this.api.addRoutes({ path: '/api/orders/{orderId}', methods: [HttpMethod.GET], integration: ordersIntegration });
 
     // ---------- 网页：S3 + CloudFront ----------
     const siteBucket = new Bucket(this, 'SiteBucket', {

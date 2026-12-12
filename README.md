@@ -28,7 +28,8 @@ infra/lib/order-now-stack.ts   主栈：DynamoDB、Lambda、HTTP API、S3 + Clou
 infra/seed/demo-restaurant.ts  示范餐厅、桌码令牌、菜单（部署时自动写进 DynamoDB）
 src/shared/                    主键规则、DynamoDB 读写、HTTP 回复
 src/menu/                      菜单接口 Lambda：GET /api/menu/{token}
-web/                           顾客网页（纯 HTML + JS，不需要打包）
+src/orders/                    下单接口 Lambda：算价（pricing.ts）、幂等建单、查订单
+web/                           顾客网页（纯 HTML + JS，不需要打包）：菜单 + 购物车、订单状态页
 scripts/make-qr-codes.ts       npm run qr：生成每张桌的二维码网页
 test/                          node:test 单元测试
 docs/明天清单.md               部署和手机测试的逐步清单
@@ -58,7 +59,7 @@ Node 直接跑 `.ts` 只会擦掉类型，不做转换，所以：
 | --- | --- |
 | 0. 准备 | 代码骨架完成，账号和部署待做 |
 | 1. 扫码看菜单 | 代码完成，待部署 |
-| 2. 下单 | |
+| 2. 下单 | 代码完成，待部署 |
 | 3. 后厨实时 | |
 | 4. 付款 | |
 | 5. 后台 | |

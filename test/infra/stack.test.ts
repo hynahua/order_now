@@ -107,6 +107,19 @@ describe('第 1 步：扫码看菜单', () => {
   });
 });
 
+describe('第 2 步：下单', () => {
+  it('表上有 GSI2，给后厨按天查单', () => {
+    dev.template.hasResourceProperties('AWS::DynamoDB::Table', {
+      GlobalSecondaryIndexes: Match.arrayWith([Match.objectLike({ IndexName: 'GSI2' })]),
+    });
+  });
+
+  it('有下单和查订单两个路由', () => {
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'POST /api/orders' });
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'GET /api/orders/{orderId}' });
+  });
+});
+
 describe('换环境名', () => {
   it('参数名和表名跟着变', () => {
     const { template } = synth('test');

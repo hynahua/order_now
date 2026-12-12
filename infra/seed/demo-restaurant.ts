@@ -19,6 +19,7 @@ export const DEMO_RESTAURANT: RestaurantRecord = {
   timezone: 'Australia/Melbourne',
   currency: 'AUD',
   categories: ['Coffee', 'Breakfast', 'Lunch', 'Sweets'],
+  sundaySurchargePercent: 10,
 };
 
 export const DEMO_TABLES: readonly TableRecord[] = [
@@ -98,6 +99,7 @@ export const DEMO_MENU: readonly MenuItemRecord[] = [
       {
         name: 'Add-ons',
         required: false,
+        multiple: true,
         choices: [
           { name: 'Poached egg', priceDeltaCents: 350 },
           { name: 'Bacon', priceDeltaCents: 500 },

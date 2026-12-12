@@ -16,3 +16,15 @@ export function json(
 export function errorJson(statusCode: number, message: string): APIGatewayProxyStructuredResultV2 {
   return json(statusCode, { error: message });
 }
+
+/** 读 JSON 请求体；不是合法 JSON 就返回 undefined。API Gateway 有时会把请求体 base64 编码。 */
+export function parseJsonBody<T>(event: { body?: string; isBase64Encoded?: boolean }): T | undefined {
+  if (!event.body) return undefined;
+  try {
+    const text = event.isBase64Encoded ? Buffer.from(event.body, 'base64').toString('utf8') : event.body;
+    const parsed: unknown = JSON.parse(text);
+    return parsed && typeof parsed === 'object' ? (parsed as T) : undefined;
+  } catch {
+    return undefined;
+  }
+}
