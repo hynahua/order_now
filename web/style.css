@@ -97,6 +97,7 @@ button.item:disabled { cursor: not-allowed; }
 .primary:disabled { opacity: 0.5; }
 .secondary { background: #ece7dc; color: var(--ink); }
 .wide { width: 100%; }
+a.primary, a.secondary { display: block; text-align: center; text-decoration: none; box-sizing: border-box; }
 .link { background: none; border: 0; color: var(--accent); padding: 0.2rem 0; font-size: 0.85rem; }
 
 .cart-bar {

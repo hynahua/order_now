@@ -52,7 +52,7 @@ export function renderOrder(order) {
       <div class="cart-line total"><strong>Total</strong><strong>${formatPrice(order.totalCents)}</strong></div>
       <p class="muted small">Includes GST of ${formatPrice(order.gstCents)}</p>
     </div>
-    <p class="center"><a href="/">Back to menu</a></p>`;
+    <p class="center"><a class="secondary wide" href="/?browse=1">Back to menu · add more</a></p>`;
 }
 
 function payBlock(order) {

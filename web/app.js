@@ -9,19 +9,27 @@ let token = null;
 let cart = [];
 
 // ---------- 桌码 & 购物车存储 ----------
+// 都存在 localStorage（不是 sessionStorage）：顾客切去回个微信、手机把页面从后台清掉、
+// 或者重新扫桌上的码打开新页面，购物车和订单都还在。购物车 3 小时没动就作废。
+const CART_TTL_MS = 3 * 60 * 60 * 1000;
+
 function getToken() {
   const fromUrl = new URLSearchParams(location.search).get('t');
   if (fromUrl) {
-    sessionStorage.setItem('tableToken', fromUrl);
+    localStorage.setItem('tableToken', fromUrl);
     return fromUrl;
   }
-  return sessionStorage.getItem('tableToken');
+  return localStorage.getItem('tableToken');
 }
 const cartKey = () => `cart:${token}`;
-const saveCart = () => sessionStorage.setItem(cartKey(), JSON.stringify(cart));
+const saveCart = () =>
+  cart.length
+    ? localStorage.setItem(cartKey(), JSON.stringify({ savedAt: Date.now(), lines: cart }))
+    : localStorage.removeItem(cartKey());
 function loadCart() {
   try {
-    cart = JSON.parse(sessionStorage.getItem(cartKey()) ?? '[]');
+    const saved = JSON.parse(localStorage.getItem(cartKey()) ?? 'null');
+    cart = saved && Date.now() - saved.savedAt < CART_TTL_MS ? saved.lines : [];
   } catch {
     cart = [];
   }
@@ -29,14 +37,14 @@ function loadCart() {
 
 // 同一次结算用同一个幂等键：手滑点两次「下单」，服务器也只建一张单。
 function idempotencyKey() {
-  let key = sessionStorage.getItem(`idem:${token}`);
+  let key = localStorage.getItem(`idem:${token}`);
   if (!key) {
     key = crypto.randomUUID();
-    sessionStorage.setItem(`idem:${token}`, key);
+    localStorage.setItem(`idem:${token}`, key);
   }
   return key;
 }
-const resetIdempotencyKey = () => sessionStorage.removeItem(`idem:${token}`);
+const resetIdempotencyKey = () => localStorage.removeItem(`idem:${token}`);
 
 const findItem = (id) => menu.categories.flatMap((c) => c.items).find((i) => i.id === id);
 
@@ -291,15 +299,22 @@ export function recentOrders(orders, restaurantId, now = Date.now()) {
   );
 }
 
-async function renderMyOrders() {
+/** 还在进行中的单（没出餐）。扫码进来时如果这桌有这样的单，先给顾客看订单。 */
+export function activeOrderForTable(orders, restaurantId, tableNumber, now = Date.now()) {
+  return recentOrders(orders, restaurantId, now).find(
+    (o) => o.tableNumber === tableNumber && o.status !== 'READY',
+  );
+}
+
+async function fetchMyOrders() {
+  const ids = JSON.parse(localStorage.getItem('myOrders') ?? '[]').slice(0, 5);
+  return Promise.all(ids.map((id) => api(`/api/orders/${encodeURIComponent(id)}`).catch(() => null)));
+}
+
+async function renderMyOrders(orders) {
   const box = $('#my-orders');
   if (!box || !menu) return;
-  const ids = JSON.parse(localStorage.getItem('myOrders') ?? '[]').slice(0, 5);
-  if (ids.length === 0) return;
-  const orders = await Promise.all(
-    ids.map((id) => api(`/api/orders/${encodeURIComponent(id)}`).catch(() => null)),
-  );
-  const list = recentOrders(orders, menu.restaurant.id);
+  const list = recentOrders(orders ?? (await fetchMyOrders()), menu.restaurant.id);
   box.hidden = list.length === 0;
   box.innerHTML = `<h2>Your orders</h2>${list
     .map(
@@ -313,7 +328,17 @@ async function renderMyOrders() {
 
 // ---------- 启动 ----------
 async function loadMenu() {
-  menu = await api(`/api/menu/${encodeURIComponent(token)}`);
+  // 菜单和「我的订单」一起拉，省一次等待。
+  const [m, orders] = await Promise.all([api(`/api/menu/${encodeURIComponent(token)}`), fetchMyOrders()]);
+  menu = m;
+  // 扫码 / 回到页面时：这桌有进行中的单 → 直接去订单页。
+  // 订单页的「Back to menu」会带 ?browse=1 回来，那时就留在菜单继续加点。
+  const browsing = new URLSearchParams(location.search).has('browse');
+  const active = browsing ? undefined : activeOrderForTable(orders, menu.restaurant.id, menu.table.number);
+  if (active) {
+    location.replace(`/order.html?id=${encodeURIComponent(active.orderId)}`);
+    return false;
+  }
   // 购物车里如果有已经卖完或下架的菜，拿掉
   cart = cart.filter((l) => {
     const item = findItem(l.itemId);
@@ -321,7 +346,8 @@ async function loadMenu() {
   });
   saveCart();
   renderMenu();
-  renderMyOrders().catch(console.error);
+  renderMyOrders(orders).catch(console.error);
+  return true;
 }
 
 async function main() {
@@ -332,7 +358,7 @@ async function main() {
   }
   loadCart();
   try {
-    await loadMenu();
+    if (!(await loadMenu())) return;
     // 第 3 步：后厨标记卖完时，菜单上马上变灰（不用刷新）。
     let first = true;
     connectRealtime(
