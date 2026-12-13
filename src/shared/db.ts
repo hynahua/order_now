@@ -12,6 +12,7 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import type { KitchenRepository } from '../kitchen/kitchen-service.ts';
 import type { MenuAdminRepository } from '../kitchen/menu-admin.ts';
+import type { ImportDraft } from '../kitchen/menu-import.ts';
 import type { PaymentRepository } from '../payments/payment-service.ts';
 import type { MenuRepository } from '../menu/menu-service.ts';
 import type { OrderRepository } from '../orders/order-service.ts';
@@ -21,6 +22,7 @@ import {
   ORDER_META_SK,
   RESTAURANT_META_SK,
   idempotencyPk,
+  importSk,
   itemSk,
   orderPk,
   ordersByDayGsi2Pk,
@@ -341,6 +343,38 @@ export function dynamoPaymentRepository(doc: DynamoDBDocumentClient, tableName: 
           },
         }),
       );
+    },
+  };
+}
+
+/** 第 7 步：AI 菜单导入的草稿。 */
+const IMPORT_TTL_SECONDS = 24 * 60 * 60;
+
+export interface ImportRepository {
+  putImportDraft(restaurantId: string, importId: string, draft: ImportDraft): Promise<void>;
+  /** 还没读好时返回 undefined。 */
+  getImportDraft(restaurantId: string, importId: string): Promise<ImportDraft | undefined>;
+}
+
+export function dynamoImportRepository(doc: DynamoDBDocumentClient, tableName: string): ImportRepository {
+  const key = (restaurantId: string, importId: string) => ({ PK: restaurantPk(restaurantId), SK: importSk(importId) });
+  return {
+    async putImportDraft(restaurantId, importId, draft) {
+      await doc.send(
+        new PutCommand({
+          TableName: tableName,
+          Item: {
+            ...key(restaurantId, importId),
+            type: 'MenuImport',
+            draft,
+            expiresAt: Math.floor(Date.now() / 1000) + IMPORT_TTL_SECONDS,
+          },
+        }),
+      );
+    },
+    async getImportDraft(restaurantId, importId) {
+      const res = await doc.send(new GetCommand({ TableName: tableName, Key: key(restaurantId, importId), ConsistentRead: true }));
+      return res.Item?.['draft'] as ImportDraft | undefined;
     },
   };
 }

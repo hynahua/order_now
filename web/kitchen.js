@@ -189,7 +189,10 @@ function renderMenuAdmin() {
   $('#app').innerHTML = `<div class="menu-admin">
     <div class="admin-head">
       <p class="muted small">Tap Available / Sold out to switch. Customers see it straight away. Edit to change the name, price or photo.</p>
-      <button class="primary" id="add-item">+ Add item</button>
+      <div class="admin-buttons">
+        <button class="secondary" id="import-menu">Import from photo</button>
+        <button class="primary" id="add-item">+ Add item</button>
+      </div>
     </div>
     ${menuItems
       .map(
@@ -203,6 +206,7 @@ function renderMenuAdmin() {
       .join('')}
   </div>`;
   $('#add-item').onclick = () => openItemEditor();
+  $('#import-menu').onclick = () => openMenuImport();
   for (const b of document.querySelectorAll('[data-edit]')) {
     b.onclick = () => openItemEditor(menuItems.find((i) => i.itemId === b.dataset.edit));
   }
@@ -331,6 +335,132 @@ function openItemEditor(item) {
   dialog.showModal();
 }
 
+// ---------- 第 7 步：拍菜单照片，Claude 读成草稿 ----------
+function openMenuImport() {
+  const dialog = $('#edit-dialog');
+  dialog.innerHTML = `
+    <form class="sheet editor" method="dialog">
+      <h2>Import menu from a photo</h2>
+      <p class="muted small">Take or choose a clear photo of a paper menu. Claude reads it and suggests items. Nothing is added until you check them and tap Add.</p>
+      <label>Menu photo<input type="file" name="menuPhoto" accept="image/*" required></label>
+      <p class="error" id="import-error" hidden></p>
+      <div class="editor-actions">
+        <button type="button" class="secondary" id="cancel-import">Cancel</button>
+        <button type="submit" class="primary" id="read-menu">Read menu</button>
+      </div>
+    </form>`;
+  const form = dialog.querySelector('form');
+  $('#cancel-import').onclick = () => dialog.close();
+  const showError = (msg) => {
+    $('#import-error').textContent = msg;
+    $('#import-error').hidden = false;
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const file = new FormData(form).get('menuPhoto');
+    if (!file || file.size === 0) return showError('Choose a photo first');
+    const button = $('#read-menu');
+    button.disabled = true;
+    $('#import-error').hidden = true;
+    try {
+      button.textContent = 'Uploading…';
+      // 菜单字小，留大一点（最长边 2000 像素）方便 Claude 看清。
+      const jpeg = await toJpeg(file, 2000);
+      const { importId, uploadUrl } = await kitchenApi('/api/kitchen/menu-import', { method: 'POST', body: '{}' });
+      const res = await fetch(uploadUrl, { method: 'PUT', headers: { 'content-type': 'image/jpeg' }, body: jpeg });
+      if (!res.ok) throw new Error(`Photo upload failed (${res.status})`);
+      button.textContent = 'Claude is reading… (up to a minute)';
+      const draft = await waitForDraft(importId);
+      if (draft.status === 'FAILED') throw new Error(draft.message);
+      if (draft.items.length === 0) throw new Error('No menu items found in this photo. Try a clearer photo.');
+      showDraft(draft);
+    } catch (err) {
+      showError(err.message);
+      button.disabled = false;
+      button.textContent = 'Read menu';
+    }
+  };
+  dialog.showModal();
+}
+
+/** Claude 在后台读，每 3 秒问一次，最多等 2 分钟。 */
+async function waitForDraft(importId) {
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    const draft = await kitchenApi(`/api/kitchen/menu-import/${encodeURIComponent(importId)}`);
+    if (draft.status !== 'PENDING') return draft;
+  }
+  throw new Error('Reading the menu took too long. Try again.');
+}
+
+/** 草稿：每一行都能改，取消勾选就不加。 */
+function showDraft(draft) {
+  const dialog = $('#edit-dialog');
+  const existing = new Set(menuItems.map((i) => i.name.trim().toLowerCase()));
+  dialog.innerHTML = `
+    <form class="sheet editor draft" method="dialog">
+      <h2>Check the items</h2>
+      <p class="muted small">Claude found ${draft.items.length} item${draft.items.length === 1 ? '' : 's'}${
+        draft.skipped ? ` (skipped ${draft.skipped} it couldn't read a price for)` : ''
+      }. Fix anything that's wrong, untick what you don't want, then tap Add.</p>
+      ${draft.items
+        .map((it, n) => {
+          const dup = existing.has(it.name.trim().toLowerCase());
+          return `<fieldset class="draft-row" data-row="${n}">
+            <label class="check"><input type="checkbox" name="pick" ${dup ? '' : 'checked'}>
+              <span>${dup ? '<span class="muted small">Already on the menu</span>' : 'Add this item'}</span></label>
+            <label>Name<input name="name" maxlength="60" value="${escapeHtml(it.name)}"></label>
+            <div class="draft-two">
+              <label>Price<input name="price" inputmode="decimal" value="${(it.priceCents / 100).toFixed(2)}"></label>
+              <label>Category<select name="category">${menuCategories
+                .map((c) => `<option ${c === it.category ? 'selected' : ''}>${escapeHtml(c)}</option>`)
+                .join('')}</select></label>
+            </div>
+            <label>Description<textarea name="description" maxlength="300" rows="2">${escapeHtml(it.description)}</textarea></label>
+          </fieldset>`;
+        })
+        .join('')}
+      <p class="error" id="draft-error" hidden></p>
+      <div class="editor-actions">
+        <button type="button" class="secondary" id="cancel-draft">Cancel</button>
+        <button type="submit" class="primary" id="add-draft">Add selected</button>
+      </div>
+    </form>`;
+  const form = dialog.querySelector('form');
+  $('#cancel-draft').onclick = () => dialog.close();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const rows = [...form.querySelectorAll('.draft-row')].filter((r) => r.querySelector('[name=pick]').checked);
+    if (rows.length === 0) return dialog.close();
+    const button = $('#add-draft');
+    button.disabled = true;
+    let added = 0;
+    try {
+      // 一道一道加，用的就是 + Add item 同一个接口，规则（价格范围、名字长度）完全一样。
+      for (const row of rows) {
+        const get = (name) => row.querySelector(`[name=${name}]`).value;
+        const priceCents = Math.round(Number(get('price').replace('$', '')) * 100);
+        button.textContent = `Adding ${added + 1} of ${rows.length}…`;
+        await kitchenApi('/api/kitchen/menu', {
+          method: 'POST',
+          body: JSON.stringify({ category: get('category'), name: get('name'), description: get('description'), priceCents }),
+        });
+        added++;
+        row.querySelector('[name=pick]').checked = false; // 出错重试时不会重复加
+      }
+      dialog.close();
+      await loadMenu();
+      alertInline(`Added ${added} item${added === 1 ? '' : 's'}.`, 'muted');
+    } catch (err) {
+      $('#draft-error').textContent = `Added ${added}, then: ${err.message}`;
+      $('#draft-error').hidden = false;
+      button.disabled = false;
+      button.textContent = 'Add selected';
+      await loadMenu();
+    }
+  };
+}
+
 /** "Full cream, Skim, Oat +$0.80, Almond +$0.80" */
 function describeChoices(group) {
   return group.choices
@@ -355,8 +485,7 @@ async function uploadPhoto(itemId, file) {
  * 浏览器认识的格式多（WebP、iPhone 的 HEIC…），后台缩图工具只认 JPEG/PNG；
  * 顺便把十几 MB 的原图变小，上传更快。
  */
-async function toJpeg(file) {
-  const MAX = 1600;
+async function toJpeg(file, MAX = 1600) {
   let bitmap;
   try {
     bitmap = await createImageBitmap(file);

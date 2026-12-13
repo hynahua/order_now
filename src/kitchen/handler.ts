@@ -1,16 +1,18 @@
 import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { createDocClient, dynamoKitchenRepository, tableNameFromEnv } from '../shared/db.ts';
+import { createDocClient, dynamoImportRepository, dynamoKitchenRepository, tableNameFromEnv } from '../shared/db.ts';
 import { errorJson, json, parseJsonBody } from '../shared/http.ts';
 import { notifierFromEnv } from '../shared/notify.ts';
 import { restaurantFromClaims } from '../shared/staff-auth.ts';
 import { randomUUID } from 'node:crypto';
 import { mediaBucketFromEnv, uploadUrl, withImageUrls } from '../shared/images.ts';
 import { advanceOrder, listKitchenOrders, setItemSoldOut } from './kitchen-service.ts';
+import { importKey, isImportId } from './menu-import.ts';
 import { createMenuItem, deleteMenuItem, optionLibrary, preparePhotoUpload, updateMenuItem } from './menu-admin.ts';
 
 const doc = createDocClient();
 const tableName = tableNameFromEnv();
 const repo = dynamoKitchenRepository(doc, tableName);
+const imports = dynamoImportRepository(doc, tableName);
 const notifier = notifierFromEnv(doc, tableName);
 const mediaBucket = mediaBucketFromEnv();
 
@@ -25,6 +27,9 @@ const mediaBucket = mediaBucketFromEnv();
  * PUT    /api/kitchen/menu/{itemId}           改名字、介绍、价格
  * DELETE /api/kitchen/menu/{itemId}           删菜
  * POST   /api/kitchen/menu/{itemId}/photo     要一个上传照片的链接 {contentType}
+ * 第 7 步 AI 菜单导入：
+ * POST   /api/kitchen/menu-import             要一个上传菜单照片的链接 → {importId, uploadUrl}
+ * GET    /api/kitchen/menu-import/{importId}  读好了没：{status: PENDING | DONE | FAILED, ...}
  */
 export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): Promise<APIGatewayProxyStructuredResultV2> {
   const restaurantId = restaurantFromClaims(event.requestContext.authorizer?.jwt?.claims);
@@ -73,6 +78,18 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
         const r = await preparePhotoUpload(repo, restaurantId, p['itemId'] ?? '', body?.contentType, randomUUID());
         if (!r.ok) return errorJson(r.status, r.message);
         return json(200, { uploadUrl: await uploadUrl(mediaBucket, r.value.key, r.value.contentType), key: r.value.key });
+      }
+      case 'POST /api/kitchen/menu-import': {
+        if (!mediaBucket) return errorJson(503, 'Photo storage is not set up');
+        const importId = randomUUID();
+        const url = await uploadUrl(mediaBucket, importKey(restaurantId, importId), 'image/jpeg');
+        return json(200, { importId, uploadUrl: url });
+      }
+      case 'GET /api/kitchen/menu-import/{importId}': {
+        const importId = p['importId'] ?? '';
+        if (!isImportId(importId)) return errorJson(400, 'Bad import id');
+        const draft = await imports.getImportDraft(restaurantId, importId);
+        return json(200, draft ?? { status: 'PENDING' });
       }
       default:
         return errorJson(404, 'Not found');

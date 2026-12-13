@@ -140,7 +140,7 @@ describe('第 3 步：后厨和实时推送', () => {
   it('后厨接口都要登录', () => {
     const routes = dev.template.findResources('AWS::ApiGatewayV2::Route');
     const kitchen = Object.values(routes).filter((r) => String(r['Properties']['RouteKey']).includes('/api/kitchen/'));
-    assert.equal(kitchen.length, 8);
+    assert.equal(kitchen.length, 10);
     for (const r of kitchen) assert.equal(r['Properties']['AuthorizationType'], 'JWT');
   });
 
@@ -197,19 +197,21 @@ describe('第 5 步：后台和菜品照片', () => {
   it('照片桶完全私有、只走 HTTPS，原图 1 天后自动删', () => {
     dev.template.hasResourceProperties('AWS::S3::Bucket', {
       PublicAccessBlockConfiguration: Match.objectLike({ BlockPublicPolicy: true, RestrictPublicBuckets: true }),
-      LifecycleConfiguration: { Rules: [Match.objectLike({ Prefix: 'uploads/', ExpirationInDays: 1 })] },
+      LifecycleConfiguration: {
+        Rules: [Match.objectLike({ Prefix: 'uploads/', ExpirationInDays: 1 }), Match.objectLike({ Prefix: 'imports/', ExpirationInDays: 1 })],
+      },
       CorsConfiguration: { CorsRules: [Match.objectLike({ AllowedMethods: ['PUT'] })] },
     });
   });
   it('uploads/ 下有新文件就触发缩图 Lambda', () => {
     dev.template.hasResourceProperties('Custom::S3BucketNotifications', {
       NotificationConfiguration: {
-        LambdaFunctionConfigurations: [
+        LambdaFunctionConfigurations: Match.arrayWith([
           Match.objectLike({
             Events: ['s3:ObjectCreated:*'],
             Filter: { Key: { FilterRules: [{ Name: 'prefix', Value: 'uploads/' }] } },
           }),
-        ],
+        ]),
       },
     });
   });
@@ -229,6 +231,29 @@ describe('第 5 步：后台和菜品照片', () => {
       Description: Match.stringLikeRegexp('扫码后读菜单'),
       Environment: { Variables: Match.objectLike({ MEDIA_BUCKET: Match.anyValue() }) },
     });
+  });
+});
+
+describe('第 7 步：AI 菜单导入', () => {
+  it('imports/ 下有新照片就触发导入 Lambda，超时 2 分钟，能读 Claude 密钥', () => {
+    dev.template.hasResourceProperties('Custom::S3BucketNotifications', {
+      NotificationConfiguration: {
+        LambdaFunctionConfigurations: Match.arrayWith([
+          Match.objectLike({ Filter: { Key: { FilterRules: [{ Name: 'prefix', Value: 'imports/' }] } } }),
+        ]),
+      },
+    });
+    dev.template.hasResourceProperties('AWS::Lambda::Function', {
+      Description: Match.stringLikeRegexp('Claude 读菜单'),
+      Timeout: 120,
+      Environment: { Variables: Match.objectLike({ ANTHROPIC_SECRET_ARN: Match.anyValue() }) },
+    });
+    dev.template.hasResourceProperties('AWS::SecretsManager::Secret', { Name: 'order-now/dev/anthropic' });
+  });
+  it('有上传菜单照片、查草稿的路由', () => {
+    const keys = Object.values(dev.template.findResources('AWS::ApiGatewayV2::Route')).map((r) => r['Properties']['RouteKey']);
+    assert.ok(keys.includes('POST /api/kitchen/menu-import'));
+    assert.ok(keys.includes('GET /api/kitchen/menu-import/{importId}'));
   });
 });
 

@@ -157,7 +157,10 @@ export class OrderNowStack extends Stack {
       // 后厨网页直接把照片 PUT 到 S3，需要允许跨域。
       cors: [{ allowedMethods: [HttpMethods.PUT], allowedOrigins: ['*'], allowedHeaders: ['*'], maxAge: 3000 }],
       // 原图缩完就没用了，1 天后自动删，省存储费。
-      lifecycleRules: [{ prefix: 'uploads/', expiration: Duration.days(1) }],
+      lifecycleRules: [
+        { prefix: 'uploads/', expiration: Duration.days(1) },
+        { prefix: 'imports/', expiration: Duration.days(1) }, // 第 7 步的菜单照片，读完就没用了
+      ],
       removalPolicy: RemovalPolicy.DESTROY,
       autoDeleteObjects: true,
     });
@@ -169,6 +172,23 @@ export class OrderNowStack extends Stack {
     media.grantRead(resizeFn, 'uploads/*');
     media.grantPut(resizeFn, 'images/*');
     media.addEventNotification(EventType.OBJECT_CREATED, new LambdaDestination(resizeFn), { prefix: 'uploads/' });
+
+    // ---------- 第 7 步：AI 菜单导入（Claude）----------
+    // 和照片一样：网页把菜单照片传进 imports/，S3 叫 ImportFunction，它调 Claude 读出草稿存进表。
+    // 保险箱里先放占位值；npm run ai:setup 会写入真的 API key。
+    const anthropicSecret = new Secret(this, 'AnthropicSecret', {
+      secretName: `${PROJECT_NAME}/${stage}/anthropic`,
+      description: 'Claude API key，用 npm run ai:setup 写入',
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    const importFn = this.lambda('ImportFunction', 'src/ai/import-handler.ts', 'S3 事件：Claude 读菜单照片，生成菜品草稿', {
+      timeout: Duration.minutes(2), // Claude 读一张菜单要十几到几十秒
+      environment: { TABLE_NAME: this.table.tableName, ANTHROPIC_SECRET_ARN: anthropicSecret.secretArn },
+    });
+    this.table.grantReadWriteData(importFn);
+    anthropicSecret.grantRead(importFn);
+    media.grantRead(importFn, 'imports/*');
+    media.addEventNotification(EventType.OBJECT_CREATED, new LambdaDestination(importFn), { prefix: 'imports/' });
 
     // ---------- 接口：HTTP API + Lambda ----------
     const menuFn = this.lambda('MenuFunction', 'src/menu/handler.ts', 'GET /api/menu/{token}：扫码后读菜单', {
@@ -245,6 +265,7 @@ export class OrderNowStack extends Stack {
     kitchenFn.addEnvironment('MEDIA_BUCKET', media.bucketName);
     media.grantRead(kitchenFn, 'images/*');
     media.grantPut(kitchenFn, 'uploads/*'); // 签上传链接要有上传权限
+    media.grantPut(kitchenFn, 'imports/*');
     const staffAuthorizer = new HttpUserPoolAuthorizer('StaffAuthorizer', userPool, {
       userPoolClients: [userPoolClient],
       identitySource: ['$request.header.x-auth-token'],
@@ -259,6 +280,8 @@ export class OrderNowStack extends Stack {
       ['/api/kitchen/menu/{itemId}', HttpMethod.PUT],
       ['/api/kitchen/menu/{itemId}', HttpMethod.DELETE],
       ['/api/kitchen/menu/{itemId}/photo', HttpMethod.POST],
+      ['/api/kitchen/menu-import', HttpMethod.POST],
+      ['/api/kitchen/menu-import/{importId}', HttpMethod.GET],
     ] as const) {
       this.api.addRoutes({ path, methods: [method], integration: kitchenIntegration, authorizer: staffAuthorizer });
     }
@@ -290,6 +313,7 @@ export class OrderNowStack extends Stack {
     new CfnOutput(this, 'StripeSecretArn', { value: stripeSecret.secretArn });
     new CfnOutput(this, 'OrderPaidDeadLetterQueue', { value: deadLetters.queueName });
     new CfnOutput(this, 'MediaBucketName', { value: media.bucketName });
+    new CfnOutput(this, 'AnthropicSecretArn', { value: anthropicSecret.secretArn });
     new CfnOutput(this, 'SiteUrl', {
       value: this.siteUrl,
       description: '顾客网页地址。桌码二维码就指向这里加 ?t=<令牌>',

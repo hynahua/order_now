@@ -16,9 +16,11 @@
     "infra:destroy": "cdk destroy",
     "qr": "node scripts/make-qr-codes.ts",
     "kitchen:add-user": "node scripts/add-kitchen-user.ts",
-    "stripe:setup": "node scripts/stripe-setup.ts"
+    "stripe:setup": "node scripts/stripe-setup.ts",
+    "ai:setup": "node scripts/ai-setup.ts"
   },
   "devDependencies": {
+    "@anthropic-ai/sdk": "^1.20.0",
     "@aws-sdk/client-apigatewaymanagementapi": "^3.1189.0",
     "@aws-sdk/client-cognito-identity-provider": "^3.1189.0",
     "@aws-sdk/client-dynamodb": "^3.1189.0",

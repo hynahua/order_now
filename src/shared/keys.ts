@@ -31,3 +31,6 @@ export type ConnectionRole = 'kitchen' | 'customer';
 export const connectionSkPrefix = (role: ConnectionRole) => `CONN#${role}#`;
 export const connectionSk = (role: ConnectionRole, connectionId: string) => `${connectionSkPrefix(role)}${connectionId}`;
 export const connectionGsi1Pk = (connectionId: string) => `CONN#${connectionId}`;
+
+/** 第 7 步：AI 菜单导入的草稿，挂在餐厅分区下，一天后自动删掉。 */
+export const importSk = (importId: string) => `IMPORT#${importId}`;

@@ -59,3 +59,10 @@
 .option-picks .check { display: grid; grid-template-columns: auto 1fr; gap: 0.6rem; align-items: start; font-weight: 400; }
 #edit-dialog .option-picks .check input { width: auto; margin-top: 0.2rem; }
 .option-picks .check span span { display: block; }
+
+.admin-buttons { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
+.admin-buttons button { white-space: nowrap; }
+.draft-row { display: grid; gap: 0.5rem; }
+.draft-two { display: grid; grid-template-columns: 1fr 1.4fr; gap: 0.5rem; }
+#edit-dialog .draft-row .check input { width: auto; }
+.draft-row .check { display: flex; gap: 0.5rem; align-items: center; font-weight: 400; }
