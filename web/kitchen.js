@@ -198,17 +198,22 @@ function renderMenuAdmin() {
   for (const b of document.querySelectorAll('[data-item]')) {
     b.onclick = async () => {
       const item = menuItems.find((i) => i.itemId === b.dataset.item);
+      // 先算好目标值。实时推送往往比接口返回还快，推送已经把 soldOut 改好了，
+      // 这里如果再「取反」一次，就会刚变红又变回去。
+      const target = !item.soldOut;
       b.disabled = true;
+      let error;
       try {
         await kitchenApi(`/api/kitchen/menu/${encodeURIComponent(item.itemId)}/sold-out`, {
           method: 'POST',
-          body: JSON.stringify({ soldOut: !item.soldOut }),
+          body: JSON.stringify({ soldOut: target }),
         });
-        item.soldOut = !item.soldOut;
+        item.soldOut = target;
       } catch (err) {
-        alertInline(err.message);
+        error = err;
       }
       render();
+      if (error) alertInline(error.message); // 放在 render 之后，不然提示会被马上冲掉
     };
   }
 }
