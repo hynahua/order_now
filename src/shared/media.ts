@@ -7,7 +7,8 @@ export const UPLOAD_PREFIX = 'uploads/';
 export const IMAGE_PREFIX = 'images/';
 
 /** 允许上传的照片格式。iPhone 选照片时 Safari 会自动转成 JPEG。 */
-export const ALLOWED_PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
+// 缩图工具（jimp）只认 JPEG 和 PNG。网页在上传前会先把任何照片（WebP、iPhone 的 HEIC 等）转成 JPEG。
+export const ALLOWED_PHOTO_TYPES = ['image/jpeg', 'image/png'] as const;
 /** 原图最大 10 MB，超过的缩图 Lambda 直接跳过。 */
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 

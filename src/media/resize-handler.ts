@@ -29,7 +29,14 @@ export async function handler(event: S3Event): Promise<void> {
     const started = Date.now();
     const original = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
     const bytes = Buffer.from(await original.Body!.transformToByteArray());
-    const image = await Jimp.read(bytes);
+    let image: Awaited<ReturnType<typeof Jimp.read>>;
+    try {
+      image = await Jimp.read(bytes);
+    } catch (err) {
+      // 打不开的图（格式不支持或文件坏了）重试也没用，记一笔就跳过，不让 S3 再叫两次。
+      console.warn('skip: cannot decode photo', { key, err: String(err) });
+      continue;
+    }
     image.scaleToFit({ w: MAX_SIDE, h: MAX_SIDE });
     const jpeg = await image.getBuffer('image/jpeg', { quality: 80 });
 

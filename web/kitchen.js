@@ -249,7 +249,7 @@ function openItemEditor(item) {
           ? '<p class="muted small">You can add a photo after saving.</p>'
           : `<label>Photo
               ${item.imageUrl ? `<img class="preview" src="${escapeHtml(item.imageUrl)}" alt="">` : ''}
-              <input type="file" name="photo" accept="image/jpeg,image/png,image/webp">
+              <input type="file" name="photo" accept="image/*">
             </label>`
       }
       <p class="error" id="editor-error" hidden></p>
@@ -313,13 +313,41 @@ function openItemEditor(item) {
 
 /** 照片不经过我们的服务器：先要一个 S3 的上传链接，再把照片直接传给 S3。 */
 async function uploadPhoto(itemId, file) {
-  if (file.size > 10 * 1024 * 1024) throw new Error('Photo is larger than 10 MB');
+  const jpeg = await toJpeg(file);
+  if (jpeg.size > 10 * 1024 * 1024) throw new Error('Photo is larger than 10 MB');
   const { uploadUrl } = await kitchenApi(`/api/kitchen/menu/${encodeURIComponent(itemId)}/photo`, {
     method: 'POST',
-    body: JSON.stringify({ contentType: file.type }),
+    body: JSON.stringify({ contentType: 'image/jpeg' }),
   });
-  const res = await fetch(uploadUrl, { method: 'PUT', headers: { 'content-type': file.type }, body: file });
+  const res = await fetch(uploadUrl, { method: 'PUT', headers: { 'content-type': 'image/jpeg' }, body: jpeg });
   if (!res.ok) throw new Error(`Photo upload failed (${res.status})`);
+}
+
+/**
+ * 上传前在浏览器里把照片统一转成 JPEG（最长边 1600 像素）。
+ * 浏览器认识的格式多（WebP、iPhone 的 HEIC…），后台缩图工具只认 JPEG/PNG；
+ * 顺便把十几 MB 的原图变小，上传更快。
+ */
+async function toJpeg(file) {
+  const MAX = 1600;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error('This file is not a photo the browser can open. Try a JPEG or PNG.');
+  }
+  const scale = Math.min(1, MAX / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff'; // 透明的 PNG 底色变白，不变黑
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close?.();
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Could not prepare the photo'))), 'image/jpeg', 0.9),
+  );
 }
 
 /** 缩图在后台进行，通常几秒。每 2 秒看一次，最多等 30 秒。 */
