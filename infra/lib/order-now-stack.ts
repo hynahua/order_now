@@ -25,7 +25,8 @@ import { Queue } from 'aws-cdk-lib/aws-sqs';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import type { NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
-import { BlockPublicAccess, Bucket, BucketEncryption } from 'aws-cdk-lib/aws-s3';
+import { BlockPublicAccess, Bucket, BucketEncryption, EventType, HttpMethods } from 'aws-cdk-lib/aws-s3';
+import { LambdaDestination } from 'aws-cdk-lib/aws-s3-notifications';
 import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
@@ -48,6 +49,11 @@ export interface OrderNowStackProps extends StackProps {
    * 新账号要先经 AWS Support 验证才能建 CloudFront，验证下来后用 `-c cdn=true` 部署切换。
    */
   readonly cdn?: boolean;
+  /**
+   * 第 6 步优化练习：菜单 Lambda 的内存（MB），默认 512。
+   * Lambda 的 CPU 跟内存按比例给，内存翻倍 = CPU 翻倍，冷启动和处理通常更快，但每毫秒更贵。
+   */
+  readonly menuMemoryMb?: number;
 }
 
 /**
@@ -142,9 +148,55 @@ export class OrderNowStack extends Stack {
       wsStage.grantManagementApiAccess(fn);
     };
 
+    // ---------- 第 5 步：菜品照片（S3）----------
+    // 桶完全私有：网页上传和显示图片都用 Lambda 签发的临时链接（预签名链接）。
+    const media = new Bucket(this, 'MediaBucket', {
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      encryption: BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      // 后厨网页直接把照片 PUT 到 S3，需要允许跨域。
+      cors: [{ allowedMethods: [HttpMethods.PUT], allowedOrigins: ['*'], allowedHeaders: ['*'], maxAge: 3000 }],
+      // 原图缩完就没用了，1 天后自动删，省存储费。
+      lifecycleRules: [
+        { prefix: 'uploads/', expiration: Duration.days(1) },
+        { prefix: 'imports/', expiration: Duration.days(1) }, // 第 7 步的菜单照片，读完就没用了
+      ],
+      removalPolicy: RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+    });
+    const resizeFn = this.lambda('ResizeFunction', 'src/media/resize-handler.ts', 'S3 事件：新照片缩成小图', {
+      // 缩图吃 CPU，本来想给 1024 MB；但新账号的 Lambda 内存上限是 512 MB（2026-12-13 部署时被拒），先用默认的 512。
+      timeout: Duration.seconds(30),
+    });
+    this.table.grantReadWriteData(resizeFn);
+    media.grantRead(resizeFn, 'uploads/*');
+    media.grantPut(resizeFn, 'images/*');
+    media.addEventNotification(EventType.OBJECT_CREATED, new LambdaDestination(resizeFn), { prefix: 'uploads/' });
+
+    // ---------- 第 7 步：AI 菜单导入（Claude）----------
+    // 和照片一样：网页把菜单照片传进 imports/，S3 叫 ImportFunction，它调 Claude 读出草稿存进表。
+    // 保险箱里先放占位值；npm run ai:setup 会写入真的 API key。
+    const anthropicSecret = new Secret(this, 'AnthropicSecret', {
+      secretName: `${PROJECT_NAME}/${stage}/anthropic`,
+      description: 'Claude API key，用 npm run ai:setup 写入',
+      removalPolicy: RemovalPolicy.DESTROY,
+    });
+    const importFn = this.lambda('ImportFunction', 'src/ai/import-handler.ts', 'S3 事件：Claude 读菜单照片，生成菜品草稿', {
+      timeout: Duration.minutes(2), // Claude 读一张菜单要十几到几十秒
+      environment: { TABLE_NAME: this.table.tableName, ANTHROPIC_SECRET_ARN: anthropicSecret.secretArn },
+    });
+    this.table.grantReadWriteData(importFn);
+    anthropicSecret.grantRead(importFn);
+    media.grantRead(importFn, 'imports/*');
+    media.addEventNotification(EventType.OBJECT_CREATED, new LambdaDestination(importFn), { prefix: 'imports/' });
+
     // ---------- 接口：HTTP API + Lambda ----------
-    const menuFn = this.lambda('MenuFunction', 'src/menu/handler.ts', 'GET /api/menu/{token}：扫码后读菜单');
+    const menuFn = this.lambda('MenuFunction', 'src/menu/handler.ts', 'GET /api/menu/{token}：扫码后读菜单', {
+      memorySize: props.menuMemoryMb ?? 512,
+    });
     this.table.grantReadData(menuFn);
+    menuFn.addEnvironment('MEDIA_BUCKET', media.bucketName);
+    media.grantRead(menuFn, 'images/*');
 
     this.api = new HttpApi(this, 'HttpApi', {
       apiName: `${PROJECT_NAME}-${stage}`,
@@ -210,6 +262,10 @@ export class OrderNowStack extends Stack {
     const kitchenFn = this.lambda('KitchenFunction', 'src/kitchen/handler.ts', '后厨：看单、推进状态、标记卖完');
     this.table.grantReadWriteData(kitchenFn);
     canPush(kitchenFn);
+    kitchenFn.addEnvironment('MEDIA_BUCKET', media.bucketName);
+    media.grantRead(kitchenFn, 'images/*');
+    media.grantPut(kitchenFn, 'uploads/*'); // 签上传链接要有上传权限
+    media.grantPut(kitchenFn, 'imports/*');
     const staffAuthorizer = new HttpUserPoolAuthorizer('StaffAuthorizer', userPool, {
       userPoolClients: [userPoolClient],
       identitySource: ['$request.header.x-auth-token'],
@@ -220,6 +276,12 @@ export class OrderNowStack extends Stack {
       ['/api/kitchen/orders/{orderId}/status', HttpMethod.POST],
       ['/api/kitchen/menu', HttpMethod.GET],
       ['/api/kitchen/menu/{itemId}/sold-out', HttpMethod.POST],
+      ['/api/kitchen/menu', HttpMethod.POST],
+      ['/api/kitchen/menu/{itemId}', HttpMethod.PUT],
+      ['/api/kitchen/menu/{itemId}', HttpMethod.DELETE],
+      ['/api/kitchen/menu/{itemId}/photo', HttpMethod.POST],
+      ['/api/kitchen/menu-import', HttpMethod.POST],
+      ['/api/kitchen/menu-import/{importId}', HttpMethod.GET],
     ] as const) {
       this.api.addRoutes({ path, methods: [method], integration: kitchenIntegration, authorizer: staffAuthorizer });
     }
@@ -250,6 +312,8 @@ export class OrderNowStack extends Stack {
     new CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId });
     new CfnOutput(this, 'StripeSecretArn', { value: stripeSecret.secretArn });
     new CfnOutput(this, 'OrderPaidDeadLetterQueue', { value: deadLetters.queueName });
+    new CfnOutput(this, 'MediaBucketName', { value: media.bucketName });
+    new CfnOutput(this, 'AnthropicSecretArn', { value: anthropicSecret.secretArn });
     new CfnOutput(this, 'SiteUrl', {
       value: this.siteUrl,
       description: '顾客网页地址。桌码二维码就指向这里加 ?t=<令牌>',

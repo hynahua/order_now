@@ -28,6 +28,41 @@
 .ticket button { width: 100%; margin-top: 0.4rem; }
 
 .menu-admin { max-width: 40rem; }
-.menu-row { display: flex; justify-content: space-between; align-items: center; padding: 0.7rem 0; border-bottom: 1px solid var(--line); }
+.menu-row { display: flex; align-items: center; gap: 0.75rem; padding: 0.7rem 0; border-bottom: 1px solid var(--line); }
+.menu-row .grow { flex: 1; min-width: 0; }
+.menu-row .thumb { width: 48px; height: 48px; border-radius: 8px; object-fit: cover; flex-shrink: 0; }
+.menu-row .thumb.empty { background: var(--line); }
+.admin-head { display: flex; align-items: center; gap: 1rem; justify-content: space-between; margin-bottom: 0.5rem; }
+.admin-head .primary { white-space: nowrap; }
+.editor { display: grid; gap: 0.75rem; min-width: min(26rem, 90vw); }
+.editor label { display: grid; gap: 0.3rem; font-weight: 600; font-size: 0.9rem; }
+.editor input, .editor textarea, .editor select { padding: 0.6rem; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-weight: 400; }
+.editor .preview { width: 120px; height: 120px; object-fit: cover; border-radius: 10px; }
+.editor-actions { display: flex; gap: 0.5rem; justify-content: flex-end; align-items: center; }
+.editor-actions .danger { margin-right: auto; color: var(--accent); }
 .toggle { padding: 0.45rem 0.9rem; border-radius: 999px; border: 1px solid var(--line); background: #fff; }
 .toggle.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* Kitchen editor is a centred card (not a bottom sheet) and scrolls inside. */
+#edit-dialog {
+  margin: auto;
+  width: calc(100% - 2rem);
+  max-width: 32rem;
+  border-radius: 16px;
+  max-height: calc(100dvh - 2rem - var(--kb, 0px));
+}
+#edit-dialog .editor { min-width: 0; }
+#edit-dialog .editor label { min-width: 0; }
+#edit-dialog .editor input, #edit-dialog .editor textarea, #edit-dialog .editor select { width: 100%; min-width: 0; box-sizing: border-box; }
+
+.option-picks { display: grid; gap: 0.5rem; }
+.option-picks .check { display: grid; grid-template-columns: auto 1fr; gap: 0.6rem; align-items: start; font-weight: 400; }
+#edit-dialog .option-picks .check input { width: auto; margin-top: 0.2rem; }
+.option-picks .check span span { display: block; }
+
+.admin-buttons { display: flex; gap: 0.5rem; flex-wrap: wrap; justify-content: flex-end; }
+.admin-buttons button { white-space: nowrap; }
+.draft-row { display: grid; gap: 0.5rem; }
+.draft-two { display: grid; grid-template-columns: 1fr 1.4fr; gap: 0.5rem; }
+#edit-dialog .draft-row .check input { width: auto; }
+.draft-row .check { display: flex; gap: 0.5rem; align-items: center; font-weight: 400; }

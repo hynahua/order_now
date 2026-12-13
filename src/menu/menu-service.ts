@@ -20,6 +20,8 @@ export interface MenuResponse {
       readonly allergens: readonly string[];
       readonly options: readonly MenuOptionGroup[];
       readonly soldOut: boolean;
+      /** S3 里的照片路径；接口返回前会换成能直接显示的链接。 */
+      readonly imageKey?: string;
     }[];
   }[];
 }
@@ -88,6 +90,7 @@ export function groupByCategory(
           allergens: i.allergens,
           options: i.options,
           soldOut: i.soldOut,
+          ...(i.imageKey ? { imageKey: i.imageKey } : {}),
         })),
     }))
     .filter((c) => c.items.length > 0);

@@ -86,4 +86,10 @@ describe('groupByCategory', () => {
     assert.ok(!groups.some((g) => g.name === 'Empty'));
     assert.equal(groups.length, 4);
   });
+  it('有照片的菜带上照片路径，没照片的不带这个字段', () => {
+    const withPhoto = DEMO_MENU.map((m) => (m.itemId === 'flat-white' ? { ...m, imageKey: 'images/demo/flat-white/x.jpg' } : m));
+    const items = groupByCategory(['Coffee'], withPhoto)[0]!.items;
+    assert.equal(items.find((i) => i.id === 'flat-white')!.imageKey, 'images/demo/flat-white/x.jpg');
+    assert.equal('imageKey' in items.find((i) => i.id === 'long-black')!, false);
+  });
 });

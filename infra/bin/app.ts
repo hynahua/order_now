@@ -14,8 +14,16 @@ const account = process.env['CDK_DEFAULT_ACCOUNT'];
 // `-c cdn=true`：网页走 S3 + CloudFront（账号通过 AWS 验证后再开）；默认网页由 Lambda 返回。
 const cdn = String(app.node.tryGetContext('cdn') ?? 'false') === 'true';
 
+// 第 6 步：`-c menuMemory=256` 改菜单 Lambda 的内存，量前后差别。
+// 注意：新账号的 Lambda 内存上限是 512 MB，超过会部署失败（可以在 Service Quotas 里申请提高）。
+const menuMemory = Number(app.node.tryGetContext('menuMemory') ?? 512);
+if (!Number.isInteger(menuMemory) || menuMemory < 128 || menuMemory > 10240) {
+  throw new Error(`menuMemory must be a whole number of MB between 128 and 10240, got ${menuMemory}`);
+}
+
 new OrderNowStack(app, `${PROJECT_NAME}-${stage}`, {
   stage,
   cdn,
+  menuMemoryMb: menuMemory,
   env: account ? { account, region: DEFAULT_REGION } : { region: DEFAULT_REGION },
 });
