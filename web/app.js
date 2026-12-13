@@ -300,9 +300,11 @@ export function recentOrders(orders, restaurantId, now = Date.now()) {
 }
 
 /** 还在进行中的单（没出餐）。扫码进来时如果这桌有这样的单，先给顾客看订单。 */
+// 只看 3 小时内的单：中午没付的单，晚上再来扫码不该还跳过去。
+const ACTIVE_MS = 3 * 60 * 60 * 1000;
 export function activeOrderForTable(orders, restaurantId, tableNumber, now = Date.now()) {
   return recentOrders(orders, restaurantId, now).find(
-    (o) => o.tableNumber === tableNumber && o.status !== 'READY',
+    (o) => o.tableNumber === tableNumber && o.status !== 'READY' && now - Date.parse(o.createdAt) < ACTIVE_MS,
   );
 }
 
@@ -319,7 +321,9 @@ async function renderMyOrders(orders) {
   box.innerHTML = `<h2>Your orders</h2>${list
     .map(
       (o) => `<a class="my-order" href="/order.html?id=${encodeURIComponent(o.orderId)}">
-        <span>Order <strong>${escapeHtml(o.code)}</strong> · ${formatPrice(o.totalCents)}</span>
+        <span>Order <strong>${escapeHtml(o.code)}</strong> · ${formatPrice(o.totalCents)}${
+          o.tableNumber === menu.table.number ? '' : ` · Table ${escapeHtml(o.tableNumber)}`
+        }</span>
         <span class="pill status-${escapeHtml(o.status.toLowerCase())}">${escapeHtml(STATUS_LABELS[o.status] ?? o.status)}</span>
       </a>`,
     )
