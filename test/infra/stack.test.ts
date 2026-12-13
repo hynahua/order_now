@@ -5,10 +5,11 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { DEFAULT_REGION } from '../../infra/lib/config.ts';
 import { OrderNowStack } from '../../infra/lib/order-now-stack.ts';
 
-function synth(stage = 'dev') {
+function synth(stage = 'dev', cdn = false) {
   const app = new App();
   const stack = new OrderNowStack(app, `order-now-${stage}`, {
     stage,
+    cdn,
     env: { region: DEFAULT_REGION },
   });
   return { stack, template: Template.fromStack(stack) };
@@ -16,8 +17,10 @@ function synth(stage = 'dev') {
 
 // 打包 Lambda 要几秒，整个文件只 synth 一次。
 let dev: ReturnType<typeof synth>;
+let cdnStack: ReturnType<typeof synth>;
 before(() => {
   dev = synth('dev');
+  cdnStack = synth('dev', true);
 });
 
 describe('OrderNowStack 基础', () => {
@@ -68,8 +71,14 @@ describe('第 1 步：扫码看菜单', () => {
     });
   });
 
-  it('CloudFront 把 /api/* 转给接口，且不缓存', () => {
-    dev.template.hasResourceProperties('AWS::CloudFront::Distribution', {
+  it('默认不建 CloudFront（新账号要先验证），网页由 Lambda 从 HTTP API 返回', () => {
+    dev.template.resourceCountIs('AWS::CloudFront::Distribution', 0);
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'GET /' });
+    dev.template.hasResourceProperties('AWS::ApiGatewayV2::Route', { RouteKey: 'GET /{file}' });
+  });
+
+  it('-c cdn=true 时：CloudFront 把 /api/* 转给接口，且不缓存', () => {
+    cdnStack.template.hasResourceProperties('AWS::CloudFront::Distribution', {
       DistributionConfig: Match.objectLike({
         DefaultRootObject: 'index.html',
         CacheBehaviors: Match.arrayWith([
@@ -82,8 +91,8 @@ describe('第 1 步：扫码看菜单', () => {
     });
   });
 
-  it('网页桶不公开', () => {
-    dev.template.hasResourceProperties('AWS::S3::Bucket', {
+  it('-c cdn=true 时：网页桶不公开', () => {
+    cdnStack.template.hasResourceProperties('AWS::S3::Bucket', {
       PublicAccessBlockConfiguration: {
         BlockPublicAcls: true,
         BlockPublicPolicy: true,

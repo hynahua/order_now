@@ -42,6 +42,12 @@ const BATCH_SIZE = 25;
 export interface OrderNowStackProps extends StackProps {
   /** 环境名，比如 dev。会写进标签、表名和 SSM 参数。 */
   readonly stage: string;
+  /**
+   * true：网页放 S3，前面套 CloudFront（全球加速，计划里的做法）。
+   * false（默认）：网页由一个 Lambda 直接返回，不需要 CloudFront。
+   * 新账号要先经 AWS Support 验证才能建 CloudFront，验证下来后用 `-c cdn=true` 部署切换。
+   */
+  readonly cdn?: boolean;
 }
 
 /**
@@ -54,7 +60,8 @@ export interface OrderNowStackProps extends StackProps {
 export class OrderNowStack extends Stack {
   readonly table: Table;
   readonly api: HttpApi;
-  readonly distribution: Distribution;
+  readonly distribution: Distribution | undefined;
+  readonly siteUrl: string;
 
   constructor(scope: Construct, id: string, props: OrderNowStackProps) {
     super(scope, id, props);
@@ -217,7 +224,40 @@ export class OrderNowStack extends Stack {
       this.api.addRoutes({ path, methods: [method], integration: kitchenIntegration, authorizer: staffAuthorizer });
     }
 
-    // ---------- 网页：S3 + CloudFront ----------
+    // ---------- 网页 ----------
+    const siteConfig = {
+      region: this.region,
+      userPoolClientId: userPoolClient.userPoolClientId,
+      wsUrl: wsStage.url,
+    };
+    if (props.cdn) {
+      this.distribution = this.cdnSite(siteConfig);
+      this.siteUrl = `https://${this.distribution.distributionDomainName}`;
+    } else {
+      this.distribution = undefined;
+      this.siteUrl = this.lambdaSite(siteConfig);
+    }
+
+    // 付款完成后 Stripe 要跳回我们的网页，所以下单 Lambda 需要知道网址。
+    ordersFn.addEnvironment('SITE_URL', this.siteUrl);
+
+    // ---------- 输出：部署完在终端里能看到 ----------
+    new CfnOutput(this, 'StageParameterName', { value: stageParam.parameterName });
+    new CfnOutput(this, 'TableName', { value: this.table.tableName });
+    new CfnOutput(this, 'ApiUrl', { value: this.api.apiEndpoint });
+    new CfnOutput(this, 'WebSocketUrl', { value: wsStage.url });
+    new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
+    new CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId });
+    new CfnOutput(this, 'StripeSecretArn', { value: stripeSecret.secretArn });
+    new CfnOutput(this, 'OrderPaidDeadLetterQueue', { value: deadLetters.queueName });
+    new CfnOutput(this, 'SiteUrl', {
+      value: this.siteUrl,
+      description: '顾客网页地址。桌码二维码就指向这里加 ?t=<令牌>',
+    });
+  }
+
+  /** 网页方案一：S3 + CloudFront，`/api/*` 转给 HTTP API，网页和接口同一个网址。 */
+  private cdnSite(config: Record<string, string>): Distribution {
     const siteBucket = new Bucket(this, 'SiteBucket', {
       blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
       encryption: BucketEncryption.S3_MANAGED,
@@ -228,8 +268,8 @@ export class OrderNowStack extends Stack {
 
     const apiOrigin = new HttpOrigin(`${this.api.apiId}.execute-api.${this.region}.amazonaws.com`);
 
-    this.distribution = new Distribution(this, 'Distribution', {
-      comment: `${PROJECT_NAME}-${stage}`,
+    const distribution = new Distribution(this, 'Distribution', {
+      comment: this.stackName,
       defaultRootObject: 'index.html',
       defaultBehavior: {
         origin: S3BucketOrigin.withOriginAccessControl(siteBucket),
@@ -248,40 +288,43 @@ export class OrderNowStack extends Stack {
       },
     });
 
-    // 付款完成后 Stripe 要跳回我们的网页，所以下单 Lambda 需要知道网址。
-    ordersFn.addEnvironment('SITE_URL', `https://${this.distribution.distributionDomainName}`);
-
     new BucketDeployment(this, 'DeploySite', {
       sources: [
         Source.asset(join(ROOT, 'web')),
         // 网页需要知道的部署信息（WebSocket 地址、登录用的 ID），部署时生成。
-        Source.jsonData('config.json', {
-          region: this.region,
-          userPoolClientId: userPoolClient.userPoolClientId,
-          wsUrl: wsStage.url,
-        }),
+        Source.jsonData('config.json', config),
       ],
       destinationBucket: siteBucket,
       // 浏览器每次都先问一下有没有新版本，部署后刷新就能看到最新页面。
       cacheControl: [CacheControl.fromString('no-cache')],
-      distribution: this.distribution,
+      distribution,
       distributionPaths: ['/*'],
       memoryLimit: 256,
     });
+    return distribution;
+  }
 
-    // ---------- 输出：部署完在终端里能看到 ----------
-    new CfnOutput(this, 'StageParameterName', { value: stageParam.parameterName });
-    new CfnOutput(this, 'TableName', { value: this.table.tableName });
-    new CfnOutput(this, 'ApiUrl', { value: this.api.apiEndpoint });
-    new CfnOutput(this, 'WebSocketUrl', { value: wsStage.url });
-    new CfnOutput(this, 'UserPoolId', { value: userPool.userPoolId });
-    new CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId });
-    new CfnOutput(this, 'StripeSecretArn', { value: stripeSecret.secretArn });
-    new CfnOutput(this, 'OrderPaidDeadLetterQueue', { value: deadLetters.queueName });
-    new CfnOutput(this, 'SiteUrl', {
-      value: `https://${this.distribution.distributionDomainName}`,
-      description: '顾客网页地址。桌码二维码就指向这里加 ?t=<令牌>',
+  /**
+   * 网页方案二（默认）：HTTP API 上加 `GET /` 和 `GET /{file}`，由一个 Lambda 返回 web/ 里的文件。
+   * 网页和接口仍是同一个网址（execute-api 开头），不需要 CloudFront。
+   */
+  private lambdaSite(config: Record<string, string>): string {
+    const siteFn = this.lambda('SiteFunction', 'src/site/handler.ts', '返回网页文件（不用 CloudFront 时）', {
+      environment: { USER_POOL_CLIENT_ID: config['userPoolClientId']!, WS_URL: config['wsUrl']! },
+      bundling: {
+        minify: true,
+        externalModules: [],
+        commandHooks: {
+          beforeBundling: () => [],
+          beforeInstall: () => [],
+          afterBundling: (_in: string, outputDir: string) => [`cp -R "${join(ROOT, 'web')}" "${outputDir}/web"`],
+        },
+      },
     });
+    const integration = new HttpLambdaIntegration('SiteIntegration', siteFn);
+    this.api.addRoutes({ path: '/', methods: [HttpMethod.GET], integration });
+    this.api.addRoutes({ path: '/{file}', methods: [HttpMethod.GET], integration });
+    return this.api.apiEndpoint;
   }
 
   /** 统一的 Lambda 设置：Node 24、ARM（更便宜）、日志只留一周。 */

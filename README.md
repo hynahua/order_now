@@ -60,6 +60,8 @@ docs/明天清单.md               部署和手机测试的逐步清单
 
 网页和接口共用 CloudFront 一个网址，浏览器不会有跨域问题。
 
+**现在默认不用 CloudFront**：新账号要先经 AWS Support 验证才能建 CloudFront。默认部署时网页由 `src/site/handler.ts` 这个 Lambda 从 HTTP API 直接返回（网址是 `https://xxx.execute-api.ap-southeast-2.amazonaws.com`），其他功能完全一样。账号验证下来后用 `npx cdk deploy -c cdn=true --outputs-file cdk-outputs.json` 切回 S3 + CloudFront，然后重新运行 `npm run qr` 和 `npm run stripe:setup`（网址变了）。
+
 ## 写 TypeScript 的限制
 
 Node 直接跑 `.ts` 只会擦掉类型，不做转换，所以：
