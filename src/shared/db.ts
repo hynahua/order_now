@@ -2,6 +2,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { TransactionCanceledException } from '@aws-sdk/client-dynamodb';
 import { ConditionalCheckFailedException } from '@aws-sdk/client-dynamodb';
 import {
+  DeleteCommand,
   DynamoDBDocumentClient,
   GetCommand,
   PutCommand,
@@ -10,6 +11,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type { KitchenRepository } from '../kitchen/kitchen-service.ts';
+import type { MenuAdminRepository } from '../kitchen/menu-admin.ts';
 import type { PaymentRepository } from '../payments/payment-service.ts';
 import type { MenuRepository } from '../menu/menu-service.ts';
 import type { OrderRepository } from '../orders/order-service.ts';
@@ -167,7 +169,16 @@ export function dynamoOrderRepository(doc: DynamoDBDocumentClient, tableName: st
   };
 }
 
-export function dynamoKitchenRepository(doc: DynamoDBDocumentClient, tableName: string): KitchenRepository {
+/** 缩图 Lambda 用：给菜换上新照片。 */
+export interface MenuImageRepository {
+  listMenuItems(restaurantId: string): Promise<MenuItemRecord[]>;
+  setItemImage(item: MenuItemRecord, imageKey: string): Promise<void>;
+}
+
+export function dynamoKitchenRepository(
+  doc: DynamoDBDocumentClient,
+  tableName: string,
+): KitchenRepository & MenuAdminRepository & MenuImageRepository {
   const orders = dynamoOrderRepository(doc, tableName);
   return {
     getRestaurant: orders.getRestaurant,
@@ -227,6 +238,34 @@ export function dynamoKitchenRepository(doc: DynamoDBDocumentClient, tableName: 
           UpdateExpression: 'SET soldOut = :v',
           ConditionExpression: 'attribute_exists(PK)',
           ExpressionAttributeValues: { ':v': soldOut },
+        }),
+      );
+    },
+
+    async putMenuItem(item) {
+      await doc.send(
+        new PutCommand({
+          TableName: tableName,
+          Item: { PK: restaurantPk(item.restaurantId), SK: itemSk(item.category, item.itemId), type: 'MenuItem', ...item },
+        }),
+      );
+    },
+
+    async deleteMenuItem(item) {
+      await doc.send(
+        new DeleteCommand({ TableName: tableName, Key: { PK: restaurantPk(item.restaurantId), SK: itemSk(item.category, item.itemId) } }),
+      );
+    },
+
+    async setItemImage(item, imageKey) {
+      // 只改照片这一个字段，不会把别人刚改的卖完状态覆盖掉；菜被删了就不写。
+      await doc.send(
+        new UpdateCommand({
+          TableName: tableName,
+          Key: { PK: restaurantPk(item.restaurantId), SK: itemSk(item.category, item.itemId) },
+          UpdateExpression: 'SET imageKey = :k',
+          ConditionExpression: 'attribute_exists(PK)',
+          ExpressionAttributeValues: { ':k': imageKey },
         }),
       );
     },

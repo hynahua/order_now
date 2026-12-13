@@ -12,6 +12,7 @@ const READY_SHOWN = 8;
 
 let orders = new Map();
 let menuItems = [];
+let menuCategories = [];
 let tab = 'orders';
 let realtime;
 const freshIds = new Set();
@@ -185,16 +186,25 @@ function renderOrders() {
 
 function renderMenuAdmin() {
   $('#app').innerHTML = `<div class="menu-admin">
-    <p class="muted small">Tap to mark an item sold out. Customers see it greyed out straight away.</p>
+    <div class="admin-head">
+      <p class="muted small">Tap Available / Sold out to switch. Customers see it straight away. Edit to change the name, price or photo.</p>
+      <button class="primary" id="add-item">+ Add item</button>
+    </div>
     ${menuItems
       .map(
         (i) => `<div class="menu-row">
-          <div><strong>${escapeHtml(i.name)}</strong><div class="muted small">${escapeHtml(i.category)} · ${formatPrice(i.priceCents)}</div></div>
+          ${i.imageUrl ? `<img class="thumb" src="${escapeHtml(i.imageUrl)}" alt="" width="48" height="48">` : '<div class="thumb empty"></div>'}
+          <div class="grow"><strong>${escapeHtml(i.name)}</strong><div class="muted small">${escapeHtml(i.category)} · ${formatPrice(i.priceCents)}</div></div>
+          <button class="link" data-edit="${escapeHtml(i.itemId)}">Edit</button>
           <button class="toggle${i.soldOut ? ' on' : ''}" data-item="${escapeHtml(i.itemId)}">${i.soldOut ? 'Sold out' : 'Available'}</button>
         </div>`,
       )
       .join('')}
   </div>`;
+  $('#add-item').onclick = () => openItemEditor();
+  for (const b of document.querySelectorAll('[data-edit]')) {
+    b.onclick = () => openItemEditor(menuItems.find((i) => i.itemId === b.dataset.edit));
+  }
   for (const b of document.querySelectorAll('[data-item]')) {
     b.onclick = async () => {
       const item = menuItems.find((i) => i.itemId === b.dataset.item);
@@ -218,9 +228,115 @@ function renderMenuAdmin() {
   }
 }
 
-function alertInline(message) {
+// ---------- 第 5 步：加菜、改菜、删菜、传照片 ----------
+/** item 为空表示新建。 */
+function openItemEditor(item) {
+  const dialog = $('#edit-dialog');
+  const isNew = !item;
+  dialog.innerHTML = `
+    <form class="sheet editor" method="dialog">
+      <h2>${isNew ? 'Add item' : 'Edit item'}</h2>
+      ${
+        isNew
+          ? `<label>Category<select name="category">${menuCategories.map((c) => `<option>${escapeHtml(c)}</option>`).join('')}</select></label>`
+          : `<p class="muted small">${escapeHtml(item.category)}</p>`
+      }
+      <label>Name<input name="name" required maxlength="60" value="${escapeHtml(item?.name ?? '')}"></label>
+      <label>Description<textarea name="description" maxlength="300" rows="3">${escapeHtml(item?.description ?? '')}</textarea></label>
+      <label>Price (AUD, incl. GST)<input name="price" required inputmode="decimal" placeholder="5.20" value="${item ? (item.priceCents / 100).toFixed(2) : ''}"></label>
+      ${
+        isNew
+          ? '<p class="muted small">You can add a photo after saving.</p>'
+          : `<label>Photo
+              ${item.imageUrl ? `<img class="preview" src="${escapeHtml(item.imageUrl)}" alt="">` : ''}
+              <input type="file" name="photo" accept="image/jpeg,image/png,image/webp">
+            </label>`
+      }
+      <p class="error" id="editor-error" hidden></p>
+      <div class="editor-actions">
+        ${isNew ? '' : '<button type="button" class="link danger" id="delete-item">Delete</button>'}
+        <button type="button" class="secondary" id="cancel-edit">Cancel</button>
+        <button type="submit" class="primary" id="save-item">Save</button>
+      </div>
+    </form>`;
+  const form = dialog.querySelector('form');
+  const showError = (msg) => {
+    $('#editor-error').textContent = msg;
+    $('#editor-error').hidden = false;
+  };
+  $('#cancel-edit').onclick = () => dialog.close();
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const data = new FormData(form);
+    const priceCents = Math.round(Number(String(data.get('price')).replace('$', '')) * 100);
+    if (!Number.isFinite(priceCents)) return showError('Price must be a number, e.g. 5.20');
+    const body = { name: data.get('name'), description: data.get('description'), priceCents };
+    $('#save-item').disabled = true;
+    try {
+      let saved;
+      if (isNew) {
+        saved = await kitchenApi('/api/kitchen/menu', { method: 'POST', body: JSON.stringify({ ...body, category: data.get('category') }) });
+      } else {
+        saved = await kitchenApi(`/api/kitchen/menu/${encodeURIComponent(item.itemId)}`, { method: 'PUT', body: JSON.stringify(body) });
+      }
+      const photo = data.get('photo');
+      if (photo && photo.size > 0) {
+        $('#save-item').textContent = 'Uploading photo…';
+        await uploadPhoto(saved.itemId, photo);
+      }
+      dialog.close();
+      await loadMenu();
+      if (photo && photo.size > 0) waitForPhoto(saved.itemId, item?.imageUrl);
+    } catch (err) {
+      showError(err.message);
+      $('#save-item').disabled = false;
+      $('#save-item').textContent = 'Save';
+    }
+  };
+  $('#delete-item')?.addEventListener('click', async () => {
+    if (!dialog.querySelector('#delete-item').dataset.confirm) {
+      // 不用浏览器自带的确认框，点第二次才真的删。
+      $('#delete-item').dataset.confirm = '1';
+      $('#delete-item').textContent = 'Tap again to delete';
+      return;
+    }
+    try {
+      await kitchenApi(`/api/kitchen/menu/${encodeURIComponent(item.itemId)}`, { method: 'DELETE' });
+      dialog.close();
+      await loadMenu();
+    } catch (err) {
+      showError(err.message);
+    }
+  });
+  dialog.showModal();
+}
+
+/** 照片不经过我们的服务器：先要一个 S3 的上传链接，再把照片直接传给 S3。 */
+async function uploadPhoto(itemId, file) {
+  if (file.size > 10 * 1024 * 1024) throw new Error('Photo is larger than 10 MB');
+  const { uploadUrl } = await kitchenApi(`/api/kitchen/menu/${encodeURIComponent(itemId)}/photo`, {
+    method: 'POST',
+    body: JSON.stringify({ contentType: file.type }),
+  });
+  const res = await fetch(uploadUrl, { method: 'PUT', headers: { 'content-type': file.type }, body: file });
+  if (!res.ok) throw new Error(`Photo upload failed (${res.status})`);
+}
+
+/** 缩图在后台进行，通常几秒。每 2 秒看一次，最多等 30 秒。 */
+async function waitForPhoto(itemId, oldUrl) {
+  alertInline('Photo uploaded. Resizing…', 'muted');
+  for (let i = 0; i < 15; i++) {
+    await new Promise((r) => setTimeout(r, 2000));
+    await loadMenu();
+    const item = menuItems.find((x) => x.itemId === itemId);
+    if (item?.imageUrl && item.imageUrl.split('?')[0] !== oldUrl?.split('?')[0]) return;
+  }
+  alertInline('The photo is taking a while. Refresh in a minute.');
+}
+
+function alertInline(message, kind = 'error') {
   const p = document.createElement('p');
-  p.className = 'error center';
+  p.className = `${kind} center`;
   p.textContent = message;
   $('#app').prepend(p);
   setTimeout(() => p.remove(), 4000);
@@ -248,7 +364,9 @@ async function loadOrders() {
 }
 
 async function loadMenu() {
-  menuItems = (await kitchenApi('/api/kitchen/menu')).items;
+  const data = await kitchenApi('/api/kitchen/menu');
+  menuItems = data.items;
+  menuCategories = data.categories ?? [...new Set(menuItems.map((i) => i.category))];
   if (tab === 'menu') renderMenuAdmin();
 }
 

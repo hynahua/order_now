@@ -25,7 +25,8 @@ import { Queue } from 'aws-cdk-lib/aws-sqs';
 import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';
 import type { NodejsFunctionProps } from 'aws-cdk-lib/aws-lambda-nodejs';
 import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
-import { BlockPublicAccess, Bucket, BucketEncryption } from 'aws-cdk-lib/aws-s3';
+import { BlockPublicAccess, Bucket, BucketEncryption, EventType, HttpMethods } from 'aws-cdk-lib/aws-s3';
+import { LambdaDestination } from 'aws-cdk-lib/aws-s3-notifications';
 import { BucketDeployment, CacheControl, Source } from 'aws-cdk-lib/aws-s3-deployment';
 import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
@@ -142,9 +143,33 @@ export class OrderNowStack extends Stack {
       wsStage.grantManagementApiAccess(fn);
     };
 
+    // ---------- 第 5 步：菜品照片（S3）----------
+    // 桶完全私有：网页上传和显示图片都用 Lambda 签发的临时链接（预签名链接）。
+    const media = new Bucket(this, 'MediaBucket', {
+      blockPublicAccess: BlockPublicAccess.BLOCK_ALL,
+      encryption: BucketEncryption.S3_MANAGED,
+      enforceSSL: true,
+      // 后厨网页直接把照片 PUT 到 S3，需要允许跨域。
+      cors: [{ allowedMethods: [HttpMethods.PUT], allowedOrigins: ['*'], allowedHeaders: ['*'], maxAge: 3000 }],
+      // 原图缩完就没用了，1 天后自动删，省存储费。
+      lifecycleRules: [{ prefix: 'uploads/', expiration: Duration.days(1) }],
+      removalPolicy: RemovalPolicy.DESTROY,
+      autoDeleteObjects: true,
+    });
+    const resizeFn = this.lambda('ResizeFunction', 'src/media/resize-handler.ts', 'S3 事件：新照片缩成小图', {
+      memorySize: 1024, // 缩图吃 CPU，Lambda 的 CPU 跟内存一起涨
+      timeout: Duration.seconds(30),
+    });
+    this.table.grantReadWriteData(resizeFn);
+    media.grantRead(resizeFn, 'uploads/*');
+    media.grantPut(resizeFn, 'images/*');
+    media.addEventNotification(EventType.OBJECT_CREATED, new LambdaDestination(resizeFn), { prefix: 'uploads/' });
+
     // ---------- 接口：HTTP API + Lambda ----------
     const menuFn = this.lambda('MenuFunction', 'src/menu/handler.ts', 'GET /api/menu/{token}：扫码后读菜单');
     this.table.grantReadData(menuFn);
+    menuFn.addEnvironment('MEDIA_BUCKET', media.bucketName);
+    media.grantRead(menuFn, 'images/*');
 
     this.api = new HttpApi(this, 'HttpApi', {
       apiName: `${PROJECT_NAME}-${stage}`,
@@ -210,6 +235,9 @@ export class OrderNowStack extends Stack {
     const kitchenFn = this.lambda('KitchenFunction', 'src/kitchen/handler.ts', '后厨：看单、推进状态、标记卖完');
     this.table.grantReadWriteData(kitchenFn);
     canPush(kitchenFn);
+    kitchenFn.addEnvironment('MEDIA_BUCKET', media.bucketName);
+    media.grantRead(kitchenFn, 'images/*');
+    media.grantPut(kitchenFn, 'uploads/*'); // 签上传链接要有上传权限
     const staffAuthorizer = new HttpUserPoolAuthorizer('StaffAuthorizer', userPool, {
       userPoolClients: [userPoolClient],
       identitySource: ['$request.header.x-auth-token'],
@@ -220,6 +248,10 @@ export class OrderNowStack extends Stack {
       ['/api/kitchen/orders/{orderId}/status', HttpMethod.POST],
       ['/api/kitchen/menu', HttpMethod.GET],
       ['/api/kitchen/menu/{itemId}/sold-out', HttpMethod.POST],
+      ['/api/kitchen/menu', HttpMethod.POST],
+      ['/api/kitchen/menu/{itemId}', HttpMethod.PUT],
+      ['/api/kitchen/menu/{itemId}', HttpMethod.DELETE],
+      ['/api/kitchen/menu/{itemId}/photo', HttpMethod.POST],
     ] as const) {
       this.api.addRoutes({ path, methods: [method], integration: kitchenIntegration, authorizer: staffAuthorizer });
     }
@@ -250,6 +282,7 @@ export class OrderNowStack extends Stack {
     new CfnOutput(this, 'UserPoolClientId', { value: userPoolClient.userPoolClientId });
     new CfnOutput(this, 'StripeSecretArn', { value: stripeSecret.secretArn });
     new CfnOutput(this, 'OrderPaidDeadLetterQueue', { value: deadLetters.queueName });
+    new CfnOutput(this, 'MediaBucketName', { value: media.bucketName });
     new CfnOutput(this, 'SiteUrl', {
       value: this.siteUrl,
       description: '顾客网页地址。桌码二维码就指向这里加 ?t=<令牌>',

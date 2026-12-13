@@ -140,7 +140,7 @@ describe('第 3 步：后厨和实时推送', () => {
   it('后厨接口都要登录', () => {
     const routes = dev.template.findResources('AWS::ApiGatewayV2::Route');
     const kitchen = Object.values(routes).filter((r) => String(r['Properties']['RouteKey']).includes('/api/kitchen/'));
-    assert.equal(kitchen.length, 4);
+    assert.equal(kitchen.length, 8);
     for (const r of kitchen) assert.equal(r['Properties']['AuthorizationType'], 'JWT');
   });
 
@@ -189,6 +189,45 @@ describe('第 4 步：付款', () => {
   it('推送 Lambda 从队列取消息，失败只重试那一条', () => {
     dev.template.hasResourceProperties('AWS::Lambda::EventSourceMapping', {
       FunctionResponseTypes: ['ReportBatchItemFailures'],
+    });
+  });
+});
+
+describe('第 5 步：后台和菜品照片', () => {
+  it('照片桶完全私有、只走 HTTPS，原图 1 天后自动删', () => {
+    dev.template.hasResourceProperties('AWS::S3::Bucket', {
+      PublicAccessBlockConfiguration: Match.objectLike({ BlockPublicPolicy: true, RestrictPublicBuckets: true }),
+      LifecycleConfiguration: { Rules: [Match.objectLike({ Prefix: 'uploads/', ExpirationInDays: 1 })] },
+      CorsConfiguration: { CorsRules: [Match.objectLike({ AllowedMethods: ['PUT'] })] },
+    });
+  });
+  it('uploads/ 下有新文件就触发缩图 Lambda', () => {
+    dev.template.hasResourceProperties('Custom::S3BucketNotifications', {
+      NotificationConfiguration: {
+        LambdaFunctionConfigurations: [
+          Match.objectLike({
+            Events: ['s3:ObjectCreated:*'],
+            Filter: { Key: { FilterRules: [{ Name: 'prefix', Value: 'uploads/' }] } },
+          }),
+        ],
+      },
+    });
+  });
+  it('有加菜、改菜、删菜、传照片的路由', () => {
+    const keys = Object.values(dev.template.findResources('AWS::ApiGatewayV2::Route')).map((r) => r['Properties']['RouteKey']);
+    for (const k of [
+      'POST /api/kitchen/menu',
+      'PUT /api/kitchen/menu/{itemId}',
+      'DELETE /api/kitchen/menu/{itemId}',
+      'POST /api/kitchen/menu/{itemId}/photo',
+    ]) {
+      assert.ok(keys.includes(k), k);
+    }
+  });
+  it('菜单和后厨 Lambda 知道照片桶在哪', () => {
+    dev.template.hasResourceProperties('AWS::Lambda::Function', {
+      Description: Match.stringLikeRegexp('扫码后读菜单'),
+      Environment: { Variables: Match.objectLike({ MEDIA_BUCKET: Match.anyValue() }) },
     });
   });
 });

@@ -39,6 +39,8 @@ export interface MenuItemRecord {
   readonly soldOut: boolean;
   /** 同一分类里的显示顺序，小的在前。 */
   readonly sortOrder: number;
+  /** 缩好的菜品照片在 S3 里的路径（第 5 步）；没传照片就没有。 */
+  readonly imageKey?: string;
 }
 
 /**

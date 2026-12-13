@@ -29,7 +29,8 @@ infra/seed/demo-restaurant.ts  示范餐厅、桌码令牌、菜单（部署时�
 src/shared/                    主键规则、DynamoDB 读写、HTTP 回复
 src/menu/                      菜单接口 Lambda：GET /api/menu/{token}
 src/orders/                    下单接口 Lambda：算价（pricing.ts）、幂等建单、查订单
-src/kitchen/                   后厨接口 Lambda（要员工登录）：看单、推进状态、标记卖完
+src/kitchen/                   后厨接口 Lambda（要员工登录）：看单、推进状态、标记卖完；menu-admin.ts 加菜改菜删菜
+src/media/                     S3 事件触发的缩图 Lambda；src/shared/images.ts 签发看图和上传链接
 src/realtime/                  WebSocket Lambda：连接、断开、心跳；src/shared/notify.ts 负责推送
 src/payments/                  Stripe：开付款页、webhook 验签和去重（不用 Stripe SDK，直接 fetch）
 src/push/                      从 SQS 取「已付款」事件推给后厨
@@ -50,6 +51,9 @@ docs/明天清单.md               部署和手机测试的逐步清单
 
 后厨 / 顾客页面 ←── WebSocket (API Gateway) ←── 下单、后厨 Lambda 推送变化
 后厨登录 → Cognito（员工账号池）→ 令牌放在 x-auth-token 头里，API Gateway 验证
+
+照片：后厨点 Edit 选照片 → POST /api/kitchen/menu/{id}/photo 拿到 S3 上传链接 → 浏览器直接 PUT 到 S3 uploads/
+      → S3 事件 → 缩图 Lambda → images/<店>/<菜>/<id>.jpg → 写到菜上；菜单接口返回签好名的看图链接
 
 付款：订单页 → POST /api/orders/{id}/pay → Stripe Checkout 付款页（卡号只在 Stripe）
       Stripe → POST /api/stripe/webhook（验签、按事件 ID 去重）→ 订单改成已付款
@@ -74,11 +78,11 @@ Node 直接跑 `.ts` 只会擦掉类型，不做转换，所以：
 
 | 步骤 | 状态 |
 | --- | --- |
-| 0. 准备 | 代码骨架完成，账号和部署待做 |
-| 1. 扫码看菜单 | 代码完成，待部署 |
-| 2. 下单 | 代码完成，待部署 |
-| 3. 后厨实时 | 代码完成，待部署 |
-| 4. 付款 | 代码完成，待部署 |
-| 5. 后台 | |
+| 0. 准备 | 完成（2026-12-13 部署） |
+| 1. 扫码看菜单 | 完成，已部署测试 |
+| 2. 下单 | 完成，已部署测试 |
+| 3. 后厨实时 | 完成，已部署测试 |
+| 4. 付款 | 完成，已部署测试 |
+| 5. 后台 | 加菜、改菜、删菜、照片上传 S3 + 自动缩图；桌码 PDF 没做（用 npm run qr） |
 | 6. 优化练习 | |
 | 7. 可选：AI 菜单导入 | |

@@ -71,7 +71,10 @@ function renderItem(item) {
         <p class="muted">${escapeHtml(item.description)}</p>
         <div>${badges}</div>
       </div>
-      <div class="price">${formatPrice(item.priceCents)}</div>
+      <div class="item-side">
+        ${item.imageUrl ? `<img class="thumb" src="${escapeHtml(item.imageUrl)}" alt="" loading="lazy" width="72" height="72">` : ''}
+        <div class="price">${formatPrice(item.priceCents)}</div>
+      </div>
     </button>`;
 }
 
@@ -129,6 +132,7 @@ function openItem(itemId) {
 
   dialog.innerHTML = `
     <form method="dialog" class="sheet">
+      ${item.imageUrl ? `<img class="hero" src="${escapeHtml(item.imageUrl)}" alt="">` : ''}
       <h2>${escapeHtml(item.name)}</h2>
       <p class="muted">${escapeHtml(item.description)}</p>
       ${groupsHtml}
