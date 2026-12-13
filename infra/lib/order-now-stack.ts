@@ -162,7 +162,7 @@ export class OrderNowStack extends Stack {
       autoDeleteObjects: true,
     });
     const resizeFn = this.lambda('ResizeFunction', 'src/media/resize-handler.ts', 'S3 事件：新照片缩成小图', {
-      memorySize: 1024, // 缩图吃 CPU，Lambda 的 CPU 跟内存一起涨
+      // 缩图吃 CPU，本来想给 1024 MB；但新账号的 Lambda 内存上限是 512 MB（2026-12-13 部署时被拒），先用默认的 512。
       timeout: Duration.seconds(30),
     });
     this.table.grantReadWriteData(resizeFn);

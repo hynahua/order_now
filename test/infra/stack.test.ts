@@ -233,15 +233,20 @@ describe('第 5 步：后台和菜品照片', () => {
 });
 
 describe('第 6 步：优化练习', () => {
-  it('菜单 Lambda 内存默认 512 MB，可以单独调大', () => {
+  it('所有 Lambda 内存都不超过 512 MB（新账号上限）', () => {
+    for (const fn of Object.values(dev.template.findResources('AWS::Lambda::Function'))) {
+      assert.ok((fn['Properties']['MemorySize'] ?? 128) <= 512, String(fn['Properties']['Description']));
+    }
+  });
+  it('菜单 Lambda 内存默认 512 MB，可以单独调小', () => {
     dev.template.hasResourceProperties('AWS::Lambda::Function', {
       Description: Match.stringLikeRegexp('扫码后读菜单'),
       MemorySize: 512,
     });
     const app = new App();
-    const big = new OrderNowStack(app, 'order-now-mem', { stage: 'mem', menuMemoryMb: 1024, env: { region: DEFAULT_REGION } });
+    const big = new OrderNowStack(app, 'order-now-mem', { stage: 'mem', menuMemoryMb: 256, env: { region: DEFAULT_REGION } });
     const t = Template.fromStack(big);
-    t.hasResourceProperties('AWS::Lambda::Function', { Description: Match.stringLikeRegexp('扫码后读菜单'), MemorySize: 1024 });
+    t.hasResourceProperties('AWS::Lambda::Function', { Description: Match.stringLikeRegexp('扫码后读菜单'), MemorySize: 256 });
     t.hasResourceProperties('AWS::Lambda::Function', { Description: Match.stringLikeRegexp('POST /api/orders'), MemorySize: 512 });
   });
 });
