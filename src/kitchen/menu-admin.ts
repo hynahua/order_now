@@ -1,6 +1,6 @@
 // 第 5 步：后台改菜单。员工登录后可以加菜、改名字和价格、删菜、给菜传照片。
 import { ALLOWED_PHOTO_TYPES, uploadKey } from '../shared/media.ts';
-import type { MenuItemRecord, RestaurantRecord } from '../shared/types.ts';
+import type { MenuItemRecord, MenuOptionGroup, RestaurantRecord } from '../shared/types.ts';
 
 export interface MenuAdminRepository {
   getRestaurant(restaurantId: string): Promise<RestaurantRecord | undefined>;
@@ -55,6 +55,8 @@ export async function createMenuItem(
   const [restaurant, items] = await Promise.all([repo.getRestaurant(restaurantId), repo.listMenuItems(restaurantId)]);
   if (!restaurant) return { ok: false, status: 404, message: 'Restaurant not found' };
   if (typeof category !== 'string' || !restaurant.categories.includes(category)) return bad('Pick one of the menu categories');
+  const options = pickOptionGroups(optionLibrary(items), body);
+  if (!options.ok) return options;
   const sameCategory = items.filter((i) => i.category === category);
   const item: MenuItemRecord = {
     restaurantId,
@@ -62,7 +64,7 @@ export async function createMenuItem(
     category,
     sortOrder: Math.max(0, ...sameCategory.map((i) => i.sortOrder)) + 1, // 排在这个分类最后
     allergens: [],
-    options: [],
+    options: options.value ?? [],
     soldOut: false,
     ...input.value,
   };
@@ -78,9 +80,12 @@ export async function updateMenuItem(
 ): Promise<AdminResult<MenuItemRecord>> {
   const input = parseItemInput(body);
   if (!input.ok) return input;
-  const item = (await repo.listMenuItems(restaurantId)).find((i) => i.itemId === itemId);
+  const items = await repo.listMenuItems(restaurantId);
+  const item = items.find((i) => i.itemId === itemId);
   if (!item) return { ok: false, status: 404, message: 'Item not found' };
-  const updated = { ...item, ...input.value };
+  const options = pickOptionGroups(optionLibrary(items), body);
+  if (!options.ok) return options;
+  const updated = { ...item, ...input.value, ...(options.value ? { options: options.value } : {}) };
   await repo.putMenuItem(updated);
   return { ok: true, value: updated };
 }
@@ -109,11 +114,37 @@ export async function preparePhotoUpload(
   uploadId: string,
 ): Promise<AdminResult<{ readonly key: string; readonly contentType: string }>> {
   if (typeof contentType !== 'string' || !(ALLOWED_PHOTO_TYPES as readonly string[]).includes(contentType)) {
-    return bad('Please choose a JPEG, PNG or WebP photo');
+    return bad('Please choose a JPEG or PNG photo');
   }
   const item = (await repo.listMenuItems(restaurantId)).find((i) => i.itemId === itemId);
   if (!item) return { ok: false, status: 404, message: 'Item not found' };
   return { ok: true, value: { key: uploadKey(restaurantId, itemId, uploadId), contentType } };
+}
+
+/**
+ * 「选项库」：菜单里现有菜品用到的所有选项组（Size、Milk…），按名字去重，先出现的为准。
+ * 员工给菜加选项时只能从这里勾，不用每次重新填牛奶有哪几种、加多少钱。
+ */
+export function optionLibrary(items: readonly MenuItemRecord[]): MenuOptionGroup[] {
+  const byName = new Map<string, MenuOptionGroup>();
+  for (const item of items) for (const g of item.options) if (!byName.has(g.name)) byName.set(g.name, g);
+  return [...byName.values()];
+}
+
+/**
+ * 把表单里勾选的选项组名字换成完整的选项组。没传 optionGroups 就返回 undefined（表示不改）。
+ * 顺序跟选项库一致（Size 在 Milk 前面），不跟勾选顺序走。
+ */
+export function pickOptionGroups(
+  library: readonly MenuOptionGroup[],
+  body: unknown,
+): AdminResult<MenuOptionGroup[] | undefined> {
+  const raw = (body as Record<string, unknown> | undefined)?.['optionGroups'];
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (!Array.isArray(raw) || !raw.every((n) => typeof n === 'string')) return bad('optionGroups must be a list of names');
+  const unknown = raw.filter((n) => !library.some((g) => g.name === n));
+  if (unknown.length > 0) return bad(`Unknown option group: ${unknown.join(', ')}`);
+  return { ok: true, value: library.filter((g) => raw.includes(g.name)) };
 }
 
 function bad(message: string): AdminResult<never> {

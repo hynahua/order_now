@@ -54,3 +54,8 @@
 #edit-dialog .editor { min-width: 0; }
 #edit-dialog .editor label { min-width: 0; }
 #edit-dialog .editor input, #edit-dialog .editor textarea, #edit-dialog .editor select { width: 100%; min-width: 0; box-sizing: border-box; }
+
+.option-picks { display: grid; gap: 0.5rem; }
+.option-picks .check { display: grid; grid-template-columns: auto 1fr; gap: 0.6rem; align-items: start; font-weight: 400; }
+#edit-dialog .option-picks .check input { width: auto; margin-top: 0.2rem; }
+.option-picks .check span span { display: block; }

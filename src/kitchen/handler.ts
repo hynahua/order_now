@@ -6,7 +6,7 @@ import { restaurantFromClaims } from '../shared/staff-auth.ts';
 import { randomUUID } from 'node:crypto';
 import { mediaBucketFromEnv, uploadUrl, withImageUrls } from '../shared/images.ts';
 import { advanceOrder, listKitchenOrders, setItemSoldOut } from './kitchen-service.ts';
-import { createMenuItem, deleteMenuItem, preparePhotoUpload, updateMenuItem } from './menu-admin.ts';
+import { createMenuItem, deleteMenuItem, optionLibrary, preparePhotoUpload, updateMenuItem } from './menu-admin.ts';
 
 const doc = createDocClient();
 const tableName = tableNameFromEnv();
@@ -48,7 +48,7 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
         const sorted = items.toSorted(
           (a, b) => categories.indexOf(a.category) - categories.indexOf(b.category) || a.sortOrder - b.sortOrder,
         );
-        return json(200, { categories, items: await withImageUrls(mediaBucket, sorted) });
+        return json(200, { categories, optionGroups: optionLibrary(sorted), items: await withImageUrls(mediaBucket, sorted) });
       }
       case 'POST /api/kitchen/menu/{itemId}/sold-out': {
         const body = parseJsonBody<{ soldOut?: unknown }>(event);

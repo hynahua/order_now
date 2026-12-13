@@ -5,6 +5,7 @@ import {
   createMenuItem,
   deleteMenuItem,
   newItemId,
+  optionLibrary,
   parseItemInput,
   preparePhotoUpload,
   updateMenuItem,
@@ -107,5 +108,44 @@ describe('preparePhotoUpload', () => {
     const { repo } = setup();
     assert.equal((await preparePhotoUpload(repo, 'demo', 'lamington', 'image/gif', 'a')).ok, false);
     assert.equal((await preparePhotoUpload(repo, 'demo', 'nope', 'image/jpeg', 'a')).ok, false);
+  });
+});
+
+describe('选项组（Size、Milk…）', () => {
+  it('选项库按名字去重，包含示范菜单的 5 组', () => {
+    assert.deepEqual(
+      optionLibrary(DEMO_MENU).map((g) => g.name),
+      ['Size', 'Milk', 'Add-ons', 'Eggs', 'Steak'],
+    );
+  });
+
+  it('新菜可以勾选 Milk 和 Size，顺序跟选项库一致，内容照抄', async () => {
+    const { repo } = setup();
+    const r = await createMenuItem(repo, 'demo', {
+      category: 'Coffee', name: 'Matcha Latte', description: '', priceCents: 600, optionGroups: ['Milk', 'Size'],
+    });
+    assert.ok(r.ok);
+    assert.deepEqual(r.value.options.map((g) => g.name), ['Size', 'Milk']);
+    const milk = DEMO_MENU.find((m) => m.itemId === 'flat-white')!.options.find((g) => g.name === 'Milk');
+    assert.deepEqual(r.value.options[1], milk);
+  });
+
+  it('修改时传 optionGroups 就替换；不传就保留原来的', async () => {
+    const { repo } = setup();
+    const base = { name: 'Flat White', description: 'x', priceCents: 520 };
+    const kept = await updateMenuItem(repo, 'demo', 'flat-white', base);
+    assert.ok(kept.ok);
+    assert.deepEqual(kept.value.options.map((g) => g.name), ['Size', 'Milk']);
+    const cleared = await updateMenuItem(repo, 'demo', 'flat-white', { ...base, optionGroups: [] });
+    assert.ok(cleared.ok);
+    assert.deepEqual(cleared.value.options, []);
+  });
+
+  it('拒绝不存在的选项组', async () => {
+    const { repo } = setup();
+    const r = await updateMenuItem(repo, 'demo', 'flat-white', {
+      name: 'Flat White', description: '', priceCents: 520, optionGroups: ['Sugar'],
+    });
+    assert.equal(r.ok, false);
   });
 });

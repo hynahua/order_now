@@ -13,6 +13,7 @@ const READY_SHOWN = 8;
 let orders = new Map();
 let menuItems = [];
 let menuCategories = [];
+let optionGroups = []; // 选项库：Size、Milk…（后台从现有菜品里汇总）
 let tab = 'orders';
 let realtime;
 const freshIds = new Set();
@@ -245,6 +246,20 @@ function openItemEditor(item) {
       <label>Description<textarea name="description" maxlength="300" rows="3">${escapeHtml(item?.description ?? '')}</textarea></label>
       <label>Price (AUD, incl. GST)<input name="price" required inputmode="decimal" placeholder="5.20" value="${item ? (item.priceCents / 100).toFixed(2) : ''}"></label>
       ${
+        optionGroups.length
+          ? `<fieldset class="option-picks"><legend>Options customers can choose</legend>
+              ${optionGroups
+                .map((g) => {
+                  const on = item?.options?.some((o) => o.name === g.name);
+                  return `<label class="check"><input type="checkbox" name="optionGroups" value="${escapeHtml(g.name)}" ${on ? 'checked' : ''}>
+                    <span><strong>${escapeHtml(g.name)}</strong>${g.required ? ' <span class="muted small">(must pick)</span>' : ''}
+                    <span class="muted small">${escapeHtml(describeChoices(g))}</span></span></label>`;
+                })
+                .join('')}
+            </fieldset>`
+          : ''
+      }
+      ${
         isNew
           ? '<p class="muted small">You can add a photo after saving.</p>'
           : `<label>Photo
@@ -270,7 +285,12 @@ function openItemEditor(item) {
     const data = new FormData(form);
     const priceCents = Math.round(Number(String(data.get('price')).replace('$', '')) * 100);
     if (!Number.isFinite(priceCents)) return showError('Price must be a number, e.g. 5.20');
-    const body = { name: data.get('name'), description: data.get('description'), priceCents };
+    const body = {
+      name: data.get('name'),
+      description: data.get('description'),
+      priceCents,
+      optionGroups: data.getAll('optionGroups'),
+    };
     $('#save-item').disabled = true;
     try {
       let saved;
@@ -309,6 +329,13 @@ function openItemEditor(item) {
     }
   });
   dialog.showModal();
+}
+
+/** "Full cream, Skim, Oat +$0.80, Almond +$0.80" */
+function describeChoices(group) {
+  return group.choices
+    .map((c) => (c.priceDeltaCents ? `${c.name} +${formatPrice(c.priceDeltaCents)}` : c.name))
+    .join(', ');
 }
 
 /** 照片不经过我们的服务器：先要一个 S3 的上传链接，再把照片直接传给 S3。 */
@@ -395,6 +422,7 @@ async function loadMenu() {
   const data = await kitchenApi('/api/kitchen/menu');
   menuItems = data.items;
   menuCategories = data.categories ?? [...new Set(menuItems.map((i) => i.category))];
+  optionGroups = data.optionGroups ?? [];
   if (tab === 'menu') renderMenuAdmin();
 }
 
