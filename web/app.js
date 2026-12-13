@@ -1,6 +1,6 @@
 // 顾客菜单页。网址形如 https://xxx.cloudfront.net/?t=<桌码令牌>
 // 接口和网页在同一个网址下（CloudFront 把 /api/* 转给接口），所以直接 fetch('/api/...')。
-import { $, api, connectRealtime, escapeHtml, formatPrice, optionSummary } from './shared.js';
+import { $, api, connectRealtime, escapeHtml, formatPrice, optionSummary, STATUS_LABELS } from './shared.js';
 
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
@@ -280,6 +280,37 @@ function rememberOrder(orderId) {
   localStorage.setItem('myOrders', JSON.stringify([orderId, ...list.filter((x) => x !== orderId)].slice(0, 10)));
 }
 
+// ---------- 「你的订单」入口 ----------
+// 顾客下单后可能退回菜单、或者重新扫码，这时要能一键回到自己那张单。
+// 本机 localStorage 记着最近下过的订单号；这里只显示 12 小时内、同一家店的单。
+const RECENT_MS = 12 * 60 * 60 * 1000;
+
+export function recentOrders(orders, restaurantId, now = Date.now()) {
+  return orders.filter(
+    (o) => o && o.restaurantId === restaurantId && now - Date.parse(o.createdAt) < RECENT_MS,
+  );
+}
+
+async function renderMyOrders() {
+  const box = $('#my-orders');
+  if (!box || !menu) return;
+  const ids = JSON.parse(localStorage.getItem('myOrders') ?? '[]').slice(0, 5);
+  if (ids.length === 0) return;
+  const orders = await Promise.all(
+    ids.map((id) => api(`/api/orders/${encodeURIComponent(id)}`).catch(() => null)),
+  );
+  const list = recentOrders(orders, menu.restaurant.id);
+  box.hidden = list.length === 0;
+  box.innerHTML = `<h2>Your orders</h2>${list
+    .map(
+      (o) => `<a class="my-order" href="/order.html?id=${encodeURIComponent(o.orderId)}">
+        <span>Order <strong>${escapeHtml(o.code)}</strong> · ${formatPrice(o.totalCents)}</span>
+        <span class="pill status-${escapeHtml(o.status.toLowerCase())}">${escapeHtml(STATUS_LABELS[o.status] ?? o.status)}</span>
+      </a>`,
+    )
+    .join('')}`;
+}
+
 // ---------- 启动 ----------
 async function loadMenu() {
   menu = await api(`/api/menu/${encodeURIComponent(token)}`);
@@ -290,6 +321,7 @@ async function loadMenu() {
   });
   saveCart();
   renderMenu();
+  renderMyOrders().catch(console.error);
 }
 
 async function main() {
@@ -331,3 +363,7 @@ async function main() {
 }
 
 main();
+// 手机切回这个页面时（比如去看了一眼微信），刷新一下订单状态。
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') renderMyOrders().catch(console.error);
+});
