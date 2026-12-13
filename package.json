@@ -17,14 +17,19 @@
     "qr": "node scripts/make-qr-codes.ts",
     "kitchen:add-user": "node scripts/add-kitchen-user.ts",
     "stripe:setup": "node scripts/stripe-setup.ts",
-    "ai:setup": "node scripts/ai-setup.ts"
+    "ai:setup": "node scripts/ai-setup.ts",
+    "pause": "node scripts/pause.ts pause",
+    "resume": "node scripts/pause.ts resume"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
     "@aws-sdk/client-apigatewaymanagementapi": "^3.1189.0",
+    "@aws-sdk/client-apigatewayv2": "^3.1189.0",
+    "@aws-sdk/client-cloudformation": "^3.1189.0",
     "@aws-sdk/client-cognito-identity-provider": "^3.1189.0",
     "@aws-sdk/client-dynamodb": "^3.1189.0",
     "@aws-sdk/client-eventbridge": "^3.1189.0",
+    "@aws-sdk/client-lambda": "^3.1189.0",
     "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/client-secrets-manager": "^3.1189.0",
     "@aws-sdk/lib-dynamodb": "^3.1189.0",
