@@ -42,3 +42,15 @@
 .editor-actions .danger { margin-right: auto; color: var(--accent); }
 .toggle { padding: 0.45rem 0.9rem; border-radius: 999px; border: 1px solid var(--line); background: #fff; }
 .toggle.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+
+/* Kitchen editor is a centred card (not a bottom sheet) and scrolls inside. */
+#edit-dialog {
+  margin: auto;
+  width: calc(100% - 2rem);
+  max-width: 32rem;
+  border-radius: 16px;
+  max-height: calc(100dvh - 2rem);
+}
+#edit-dialog .editor { min-width: 0; }
+#edit-dialog .editor label { min-width: 0; }
+#edit-dialog .editor input, #edit-dialog .editor textarea, #edit-dialog .editor select { width: 100%; min-width: 0; box-sizing: border-box; }
