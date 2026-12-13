@@ -90,3 +90,17 @@ export function connectRealtime(params, { onMessage, onOpen, onStatus } = {}) {
   });
   return { close: () => ((stopped = true), ws?.close()) };
 }
+
+// 手机键盘弹出时，浏览器不会把「屏幕底部」往上挪，贴底的弹窗会被键盘挡住。
+// visualViewport 告诉我们真正还看得见的那一块有多高，把键盘高度存进 CSS 变量 --kb，
+// 弹窗用它往上抬、并把最大高度减掉这一截。
+if (typeof window !== 'undefined' && window.visualViewport) {
+  const vv = window.visualViewport;
+  const sync = () => {
+    const kb = Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop));
+    document.documentElement.style.setProperty('--kb', `${kb}px`);
+  };
+  vv.addEventListener('resize', sync);
+  vv.addEventListener('scroll', sync);
+  sync();
+}

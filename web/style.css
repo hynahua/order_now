@@ -120,7 +120,9 @@ dialog {
   border-radius: 16px 16px 0 0;
   background: #fff;
   max-height: 90vh;
-  max-height: 90dvh;
+  max-height: calc(90dvh - var(--kb, 0px));
+  /* 键盘弹出时，整个弹窗的「地板」抬到键盘上方 */
+  inset: 0 0 var(--kb, 0px) 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -155,3 +157,8 @@ legend .muted { font-weight: 400; font-size: 0.8rem; }
 .my-order .pill { font-size: 0.8rem; padding: 0.15rem 0.6rem; border-radius: 999px; background: var(--line); white-space: nowrap; }
 .my-order .status-preparing { background: #fff3cd; }
 .my-order .status-ready { background: var(--green); color: #fff; }
+
+/* iPhone zooms the whole page in when you tap a text box whose text is
+   smaller than 16px, and it stays zoomed (prices cut off on the right).
+   16px stops that. */
+input, select, textarea { font-size: 16px !important; }
