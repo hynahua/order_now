@@ -49,6 +49,11 @@ export interface OrderNowStackProps extends StackProps {
    * 新账号要先经 AWS Support 验证才能建 CloudFront，验证下来后用 `-c cdn=true` 部署切换。
    */
   readonly cdn?: boolean;
+  /**
+   * 第 6 步优化练习：菜单 Lambda 的内存（MB），默认 512。
+   * Lambda 的 CPU 跟内存按比例给，内存翻倍 = CPU 翻倍，冷启动和处理通常更快，但每毫秒更贵。
+   */
+  readonly menuMemoryMb?: number;
 }
 
 /**
@@ -166,7 +171,9 @@ export class OrderNowStack extends Stack {
     media.addEventNotification(EventType.OBJECT_CREATED, new LambdaDestination(resizeFn), { prefix: 'uploads/' });
 
     // ---------- 接口：HTTP API + Lambda ----------
-    const menuFn = this.lambda('MenuFunction', 'src/menu/handler.ts', 'GET /api/menu/{token}：扫码后读菜单');
+    const menuFn = this.lambda('MenuFunction', 'src/menu/handler.ts', 'GET /api/menu/{token}：扫码后读菜单', {
+      memorySize: props.menuMemoryMb ?? 512,
+    });
     this.table.grantReadData(menuFn);
     menuFn.addEnvironment('MEDIA_BUCKET', media.bucketName);
     media.grantRead(menuFn, 'images/*');

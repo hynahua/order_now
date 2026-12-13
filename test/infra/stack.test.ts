@@ -232,6 +232,20 @@ describe('第 5 步：后台和菜品照片', () => {
   });
 });
 
+describe('第 6 步：优化练习', () => {
+  it('菜单 Lambda 内存默认 512 MB，可以单独调大', () => {
+    dev.template.hasResourceProperties('AWS::Lambda::Function', {
+      Description: Match.stringLikeRegexp('扫码后读菜单'),
+      MemorySize: 512,
+    });
+    const app = new App();
+    const big = new OrderNowStack(app, 'order-now-mem', { stage: 'mem', menuMemoryMb: 1024, env: { region: DEFAULT_REGION } });
+    const t = Template.fromStack(big);
+    t.hasResourceProperties('AWS::Lambda::Function', { Description: Match.stringLikeRegexp('扫码后读菜单'), MemorySize: 1024 });
+    t.hasResourceProperties('AWS::Lambda::Function', { Description: Match.stringLikeRegexp('POST /api/orders'), MemorySize: 512 });
+  });
+});
+
 describe('换环境名', () => {
   it('参数名和表名跟着变', () => {
     const { template } = synth('test');
